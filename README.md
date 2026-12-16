@@ -1,16 +1,80 @@
-# React + Vite
+# Space Blaster — Gargantua Sector Defence
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A hand-tracked 3D arcade defence game set at the edge of a black hole.
+Hostiles ride the accretion disk toward your station — steer your ship with
+your hand, pinch to fire, and don't let them through.
 
-Currently, two official plugins are available:
+Built with React, Three.js (react-three-fiber), MediaPipe Hands, and a
+WebAudio synth for sound. No audio or model assets — everything is generated
+in code.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Play
 
-## React Compiler
+| Input | Action |
+|---|---|
+| Move hand in front of camera | Steer |
+| Pinch thumb + index finger | Fire |
+| Mouse move / hold click | Steer / fire (fallback) |
+| `SPACE` | Fire |
+| `P` or `ESC` | Pause |
+| `M` | Mute |
+| `ENTER` | Start / restart |
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Camera access is optional — without it, the game runs on mouse control.
 
-## Expanding the Oxlint configuration
+## Gameplay
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+- **3 hull points.** Every enemy that slips past costs one.
+- **Levels** every 10 kills: spawns quicken, enemies speed up.
+- **Enemy classes**
+  - *Drone* — 100 pts, standard approach.
+  - *Dart* — 150 pts, fast, weaves side to side (from level 2).
+  - *Tank* — 300 pts, 4 HP, slow and large (from level 3).
+- **Combo multiplier** up to ×8 for consecutive kills within 3.5 s.
+- **High score** saved in `localStorage`.
+
+## The black hole
+
+The backdrop is a Gargantua-style black hole rendered in the 3D scene:
+a pure-black event horizon, a glowing photon ring, and a 2,600-particle
+accretion disk orbiting with Kepler motion (inner particles orbit faster).
+The far side of the disk is drawn a second time, bent up and over the
+horizon — a stylised take on gravitational lensing, the signature look
+from *Interstellar*. It also lights the scene: the warm point light on the
+ship and enemies comes from the disk.
+
+## Run locally
+
+```bash
+npm install
+npm run dev
+```
+
+Open the printed URL and allow camera access for hand tracking
+(or just play with the mouse).
+
+```bash
+npm run build     # production build
+npm run preview   # preview the build
+```
+
+## Architecture
+
+- `src/GameScene.jsx` — the 3D world: black hole, player ship, enemies,
+  lasers, explosions, spawning, and real 3D collision. Entity state lives
+  in refs and updates imperatively per frame; movement is delta-time based,
+  so game speed is identical at any refresh rate.
+- `src/App.jsx` — game phases (menu / playing / paused / game over), score,
+  lives, levels, combo, HUD, and mouse/keyboard fallback controls.
+- `src/hooks/useHandTracking.js` — MediaPipe Hands via CDN; writes smoothed
+  control state into a shared ref so React never re-renders at camera rate.
+  Pinch detection uses hysteresis to stop firing flicker.
+- `src/game/audio.js` — retro SFX synthesised with WebAudio (laser, hits,
+  breach alarm, level-up, game over). No audio files.
+
+## Notes
+
+- Hand tracking needs good light and a visible palm; the HUD shows
+  `NEURAL LOCK ACTIVE` when your hand is tracked.
+- Originally a first-year full-stack project; upgraded with a full game
+  loop, enemy classes, sound, fallback controls, and the black-hole scene.
