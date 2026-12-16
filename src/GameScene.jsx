@@ -10,7 +10,7 @@ import { sfx } from './game/audio.js';
 // accretion disk with Kepler motion, and the lensed arc of the far side of
 // the disk bending over the top (the Interstellar signature).
 // ---------------------------------------------------------------------------
-function BlackHole({ position = [7.5, 3.4, -34], radius = 3.1 }) {
+function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
   const diskRef = useRef();
   const arcRef = useRef();
   const COUNT = 2600;
@@ -22,11 +22,11 @@ function BlackHole({ position = [7.5, 3.4, -34], radius = 3.1 }) {
       const meta = [];
       const c = new THREE.Color();
       for (let i = 0; i < COUNT; i++) {
-        const rr = radius * (1.55 + Math.pow(Math.random(), 1.6) * 2.6);
+        const rr = radius * (1.45 + Math.pow(Math.random(), 1.9) * 2.1);
         const a = Math.random() * Math.PI * 2;
         meta.push({ rr, a, sp: 0.5 / Math.pow(rr / radius, 1.5) });
         const heat = Math.max(0, 1 - (rr / radius - 1.55) / 2.6);
-        c.setHSL(0.09 + heat * 0.035, 0.95, 0.42 + heat * 0.34);
+        c.setHSL(0.085 + heat * 0.04, 0.98, 0.48 + heat * 0.40);
         col.set([c.r, c.g, c.b], i * 3);
       }
       const geo = new THREE.BufferGeometry();
@@ -48,11 +48,11 @@ function BlackHole({ position = [7.5, 3.4, -34], radius = 3.1 }) {
       const cos = Math.cos(p.a);
       if (lensed && sin > 0) { pos.set([0, -999, 0], i * 3); continue; } // far side only
       const lens = lensed
-        ? Math.exp(-Math.pow(p.rr / radius - 1.75, 2)) * radius * 1.12 * Math.pow(Math.abs(cos), 0.4)
+        ? Math.exp(-Math.pow(p.rr / radius - 1.65, 2)) * radius * 1.35 * Math.pow(Math.abs(cos), 0.4)
         : 0;
       pos[i * 3] = cos * p.rr;
-      pos[i * 3 + 1] = sin * p.rr * 0.30 + lens;
-      pos[i * 3 + 2] = sin * p.rr * 0.55;
+      pos[i * 3 + 1] = sin * p.rr * 0.16 + lens;
+      pos[i * 3 + 2] = sin * p.rr * 0.30;
     }
     geo.attributes.position.needsUpdate = true;
   };
@@ -72,23 +72,32 @@ function BlackHole({ position = [7.5, 3.4, -34], radius = 3.1 }) {
       </mesh>
       {/* accretion disk + lensed arc */}
       <points ref={diskRef} geometry={diskGeo}>
-        <pointsMaterial size={0.085} vertexColors transparent opacity={0.95} depthWrite={false} blending={THREE.AdditiveBlending} sizeAttenuation />
+        <pointsMaterial size={0.07} vertexColors transparent opacity={0.95} depthWrite={false} blending={THREE.AdditiveBlending} sizeAttenuation />
       </points>
       <points ref={arcRef} geometry={arcGeo}>
         <pointsMaterial size={0.075} vertexColors transparent opacity={0.9} depthWrite={false} blending={THREE.AdditiveBlending} sizeAttenuation />
       </points>
+      {/* bright inner disk edge — the hot rim just outside the horizon */}
+      <mesh rotation={[Math.PI / 2.18, 0, 0]} scale={[1, 1, 1]}>
+        <ringGeometry args={[radius * 1.42, radius * 1.95, 128]} />
+        <meshBasicMaterial color="#ffd9a0" transparent opacity={0.30} side={THREE.DoubleSide} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
+      </mesh>
+      <mesh rotation={[Math.PI / 2.18, 0, 0]}>
+        <ringGeometry args={[radius * 1.95, radius * 2.9, 128]} />
+        <meshBasicMaterial color="#ff9a3c" transparent opacity={0.10} side={THREE.DoubleSide} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
+      </mesh>
       {/* event horizon */}
       <mesh>
         <sphereGeometry args={[radius, 48, 48]} />
         <meshBasicMaterial color="#000000" />
       </mesh>
       {/* photon ring */}
-      <mesh rotation={[Math.PI / 2.35, 0, 0]}>
-        <torusGeometry args={[radius * 1.14, radius * 0.045, 16, 128]} />
+      <mesh>
+        <torusGeometry args={[radius * 1.10, radius * 0.035, 16, 160]} />
         <meshBasicMaterial color="#ffe9c4" toneMapped={false} />
       </mesh>
-      <mesh rotation={[Math.PI / 2.35, 0, 0]}>
-        <torusGeometry args={[radius * 1.22, radius * 0.10, 16, 128]} />
+      <mesh>
+        <torusGeometry args={[radius * 1.17, radius * 0.09, 16, 160]} />
         <meshBasicMaterial color="#ff9a3c" transparent opacity={0.28} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
       </mesh>
       <pointLight color="#ffb066" intensity={260} distance={90} decay={1.8} />
