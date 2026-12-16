@@ -1,83 +1,230 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Crosshair, Hand, MousePointer2, Pause, Play, RotateCcw, Shield, Volume2, VolumeX } from 'lucide-react';
 import { useHandTracking } from './hooks/useHandTracking';
 import GameScene from './GameScene';
-import { Target, ShieldAlert } from 'lucide-react';
+import { setMuted, sfx } from './game/audio.js';
+import './App.css';
 
-function App() {
-  const { videoRef, handData } = useHandTracking();
+const KILLS_PER_LEVEL = 10;
+const START_LIVES = 3;
+
+export default function App() {
+  const controlRef = useRef({
+    handX: 0, handY: 0, handActive: false, handFiring: false,
+    mouseX: 0, mouseY: 0, mouseFiring: false, keyFiring: false,
+  });
+  const { videoRef, status, detected } = useHandTracking(controlRef);
+  const entities = useRef({ lasers: [], enemies: [], explosions: [] });
+  const [, setEntities] = useState(entities.current);
+
+  const [phase, setPhase] = useState('menu'); // menu | playing | paused | gameover
   const [score, setScore] = useState(0);
+  const [kills, setKills] = useState(0);
+  const [lives, setLives] = useState(START_LIVES);
+  const [combo, setCombo] = useState(1);
+  const [mutedUi, setMutedUi] = useState(false);
+  const [resetKey, setResetKey] = useState(0);
+  const [highScore, setHighScore] = useState(() => Number(localStorage.getItem('space-blaster-high') || 0));
+  const comboTimer = useRef(null);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+
+  const level = Math.floor(kills / KILLS_PER_LEVEL) + 1;
+
+  const start = useCallback(() => {
+    entities.current = { lasers: [], enemies: [], explosions: [] };
+    setEntities(entities.current);
+    setScore(0); setKills(0); setLives(START_LIVES); setCombo(1);
+    setResetKey((k) => k + 1);
+    setPhase('playing');
+    sfx.start();
+  }, []);
+
+  const onKill = useCallback((points) => {
+    setCombo((c) => {
+      const next = Math.min(8, c + 1);
+      setScore((s) => s + points * c);
+      return next;
+    });
+    setKills((k) => {
+      const next = k + 1;
+      if (next % KILLS_PER_LEVEL === 0) sfx.levelUp();
+      return next;
+    });
+    clearTimeout(comboTimer.current);
+    comboTimer.current = setTimeout(() => setCombo(1), 3500);
+  }, []);
+
+  const onBreach = useCallback(() => {
+    setCombo(1);
+    setLives((l) => {
+      const next = l - 1;
+      if (next <= 0) {
+        setPhase('gameover');
+        sfx.gameOver();
+        setScore((s) => {
+          if (s > Number(localStorage.getItem('space-blaster-high') || 0)) {
+            localStorage.setItem('space-blaster-high', String(s));
+            setHighScore(s);
+          }
+          return s;
+        });
+      }
+      return Math.max(0, next);
+    });
+  }, []);
+
+  // Mouse / touch fallback + keyboard
+  useEffect(() => {
+    const move = (e) => {
+      controlRef.current.mouseX = (e.clientX / window.innerWidth) * 2 - 1;
+      controlRef.current.mouseY = -((e.clientY / window.innerHeight) * 2 - 1);
+    };
+    const down = (e) => { if (e.button === 0) controlRef.current.mouseFiring = true; };
+    const up = () => { controlRef.current.mouseFiring = false; };
+    const key = (downEvent) => (e) => {
+      if (e.code === 'Space') { controlRef.current.keyFiring = downEvent; e.preventDefault(); }
+      if (downEvent && (e.code === 'KeyP' || e.code === 'Escape')) {
+        if (phaseRef.current === 'playing') setPhase('paused');
+        else if (phaseRef.current === 'paused') setPhase('playing');
+      }
+      if (downEvent && e.code === 'KeyM') toggleMute();
+      if (downEvent && e.code === 'Enter' && phaseRef.current !== 'playing') start();
+    };
+    const kd = key(true);
+    const ku = key(false);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerdown', down);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerdown', down);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('keydown', kd);
+      window.removeEventListener('keyup', ku);
+    };
+  }, [start]);
+
+  const toggleMute = () => {
+    setMutedUi((m) => { setMuted(!m); return !m; });
+  };
+
+  const controlMode = detected ? 'hand' : 'mouse';
 
   return (
-    <div style={{ position: 'relative', width: '100vw', height: '100vh', backgroundColor: '#020617', overflow: 'hidden', color: '#e2e8f0', fontFamily: '"Share Tech Mono", monospace', letterSpacing: '0.05em' }}>
-      
-      {/* 3D Core Layer */}
-      <GameScene handData={handData} onScore={() => setScore(s => s + 100)} />
+    <div className="app">
+      <GameScene
+        controlRef={controlRef}
+        playing={phase === 'playing'}
+        level={level}
+        onKill={onKill}
+        onBreach={onBreach}
+        entities={entities}
+        setEntities={setEntities}
+        resetKey={resetKey}
+      />
 
-      {/* Sci-Fi HUD Layer Overlay */}
-      <div style={{ position: 'absolute', inset: 0, zIndex: 20, pointerEvents: 'none', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '32px' }}>
-        
-        {/* Upper Command Console */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', width: '100%' }}>
-          
-          {/* System Telemetry */}
-          <div style={{ background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.9), rgba(30, 41, 59, 0.5))', borderLeft: '4px solid #06b6d4', borderTop: '1px solid rgba(6,182,212,0.2)', borderRight: '1px solid rgba(6,182,212,0.2)', borderBottom: '1px solid rgba(6,182,212,0.2)', padding: '16px 24px', borderRadius: '0 12px 12px 0', backdropFilter: 'blur(12px)', boxShadow: '0 8px 32px rgba(0,0,0,0.5)' }}>
-            <div style={{ color: '#06b6d4', fontSize: '18px', fontWeight: 'bold', textTransform: 'uppercase' }}>Tactical Link V1.0</div>
-            <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: handData.detected ? '#10b981' : '#f43f5e', animate: 'pulse 2s infinite' }} />
-              SYS_STATUS: {handData.detected ? 'NEURAL LOCK ACTIVE' : 'CALIBRATING VISION BIOMETRICS...'}
+      {/* HUD */}
+      <div className="hud">
+        <div className="hud-top">
+          <div className="panel glass">
+            <div className="brand">SPACE BLASTER</div>
+            <div className="status-line">
+              <span className={`dot ${detected ? 'on' : 'off'}`} />
+              {status === 'active'
+                ? detected ? 'NEURAL LOCK ACTIVE' : 'SHOW YOUR HAND — OR USE MOUSE'
+                : status === 'loading' ? 'CALIBRATING CAMERA…'
+                : 'CAMERA OFF — MOUSE CONTROL'}
             </div>
           </div>
 
-          {/* Central Holographic Score Ticker */}
-          <div style={{ textAlign: 'center', background: 'rgba(2, 6, 23, 0.75)', border: '1px solid rgba(234, 179, 8, 0.3)', padding: '12px 40px', borderRadius: '16px', backdropFilter: 'blur(8px)', boxShadow: '0 0 20px rgba(234, 179, 8, 0.15)' }}>
-            <div style={{ fontSize: '11px', color: '#eab308', textTransform: 'uppercase', marginBottom: '2px' }}>Sector Confirmed Kills</div>
-            <div style={{ fontSize: '28px', fontWeight: 'bold', color: '#f59e0b', fontFamily: 'monospace' }}>
-              {score.toString().padStart(6, '0')}
-            </div>
+          <div className="panel glass score-panel">
+            <div className="label">SCORE</div>
+            <div className="score">{score.toString().padStart(6, '0')}</div>
+            <div className="sub">LEVEL {level} · COMBO ×{combo} · BEST {highScore.toString().padStart(6, '0')}</div>
           </div>
 
-          {/* Weapons Heat Sync readouts */}
-          <div style={{ background: 'linear-gradient(225deg, rgba(15, 23, 42, 0.9), rgba(30, 41, 59, 0.5))', borderRight: '4px solid ' + (handData.isFiring ? '#ef4444' : '#10b981'), padding: '16px 24px', borderRadius: '12px 0 0 12px', backdropFilter: 'blur(12px)', borderTop: '1px solid rgba(16,185,129,0.2)', borderBottom: '1px solid rgba(16,185,129,0.2)', borderLeft: '1px solid rgba(16,185,129,0.2)' }}>
-            <div style={{ fontSize: '11px', color: '#94a3b8', textAlign: 'right' }}>WEAPONS ARRAY MATRIX</div>
-            <div style={{ fontSize: '16px', fontWeight: 'bold', color: handData.isFiring ? '#ef4444' : '#10b981', textAlign: 'right', marginTop: '2px' }}>
-              {handData.isFiring ? '⚡ ALTERNATING_BOOST_FIRE' : '⚡ CAPACITORS_CHARGED'}
+          <div className="panel glass right">
+            <div className="label">HULL INTEGRITY</div>
+            <div className="lives">
+              {Array.from({ length: START_LIVES }).map((_, i) => (
+                <Shield key={i} size={20} className={i < lives ? 'life-on' : 'life-off'} />
+              ))}
             </div>
+            <div className="sub">{kills} KILLS</div>
           </div>
         </div>
 
-        {/* Center Tech Crosshair HUD Sight lines */}
-        <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-          {/* Reticle Brackets */}
-          <div style={{ position: 'relative', width: '120px', height: '120px', display: 'flex', alignItems: 'center', justify: 'center' }}>
-            <div style={{ position: 'absolute', top: 0, left: 0, width: '15px', height: '15px', borderTop: '2px solid #06b6d4', borderLeft: '2px solid #06b6d4' }} />
-            <div style={{ position: 'absolute', top: 0, right: 0, width: '15px', height: '15px', borderTop: '2px solid #06b6d4', borderRight: '2px solid #06b6d4' }} />
-            <div style={{ position: 'absolute', bottom: 0, left: 0, width: '15px', height: '15px', borderBottom: '2px solid #06b6d4', borderLeft: '2px solid #06b6d4' }} />
-            <div style={{ position: 'absolute', bottom: 0, right: 0, width: '15px', height: '15px', borderBottom: '2px solid #06b6d4', borderRight: '2px solid #06b6d4' }} />
-            
-            <Target size={44} color={handData.isFiring ? '#ef4444' : '#06b6d4'} style={{ transform: handData.isFiring ? 'scale(1.1) rotate(45deg)' : 'scale(1)', transition: 'all 0.1s ease', margin: 'auto' }} />
+        <div className="hud-bottom">
+          <div className="panel glass hint">
+            {controlMode === 'hand'
+              ? <><Hand size={14} /> Move hand to steer · pinch thumb + index to fire</>
+              : <><MousePointer2 size={14} /> Move mouse to steer · hold click or SPACE to fire</>}
+            <span className="sep">·</span> P pause <span className="sep">·</span> M mute
           </div>
-          <div style={{ fontSize: '11px', color: '#64748b', marginTop: '12px', background: 'rgba(2,6,23,0.8)', padding: '2px 10px', borderRadius: '20px', border: '1px solid rgba(100,116,139,0.2)' }}>
-            RAD_COORD // X: {handData.x.toFixed(2)} Y: {handData.y.toFixed(2)}
+          <div className="hud-actions">
+            {phase === 'playing' && (
+              <button className="icon-btn glass" onClick={() => setPhase('paused')} aria-label="Pause"><Pause size={16} /></button>
+            )}
+            <button className="icon-btn glass" onClick={toggleMute} aria-label="Mute">
+              {mutedUi ? <VolumeX size={16} /> : <Volume2 size={16} />}
+            </button>
           </div>
-        </div>
-
-        {/* Low Margin Navigation warning items */}
-        <div style={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
-          {!handData.detected && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#ef4444', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239,68,68,0.3)', padding: '8px 20px', borderRadius: '6px', fontSize: '13px', animation: 'pulse 1.5s infinite' }}>
-              <ShieldAlert size={16} /> PILOT ENGAGEMENT TIMEOUT: LOCATING CAMERA INPUTS
-            </div>
-          )}
         </div>
       </div>
 
-      {/* Biometric Webcam Mirror Box */}
-      <div style={{ position: 'absolute', bottom: '32px', right: '32px', zIndex: 30, width: '160px', height: '120px', backgroundColor: '#020617', border: '2px solid #1e293b', borderRadius: '12px', overflow: 'hidden', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.7)' }}>
-        <video ref={videoRef} style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)', opacity: 0.7 }} muted playsInline />
-        <div style={{ position: 'absolute', top: '6px', left: '8px', fontSize: '9px', color: '#38bdf8', fontWeight: 'bold' }}>CAM_FEED_MIRROR</div>
+      {/* Crosshair follows control mode */}
+      {phase === 'playing' && (
+        <div className="crosshair"><Crosshair size={34} /></div>
+      )}
+
+      {/* Overlays */}
+      {phase !== 'playing' && (
+        <div className="overlay">
+          <div className="card glass">
+            {phase === 'menu' && (
+              <>
+                <div className="eyebrow">GARGANTUA SECTOR DEFENCE</div>
+                <h1>Space <em>Blaster</em></h1>
+                <p>Hostiles are riding the accretion disk toward the station. Steer with your hand — pinch to fire — or fall back to mouse and click. Don't let them through.</p>
+                <div className="legend">
+                  <span><i className="sw drone" /> Drone · 100</span>
+                  <span><i className="sw dart" /> Dart · 150 · from L2</span>
+                  <span><i className="sw tank" /> Tank · 300 · 4 HP · from L3</span>
+                </div>
+                <button className="btn" onClick={start}><Play size={16} /> Launch</button>
+                {highScore > 0 && <div className="best">BEST {highScore.toString().padStart(6, '0')}</div>}
+              </>
+            )}
+            {phase === 'paused' && (
+              <>
+                <div className="eyebrow">HOLDING POSITION</div>
+                <h1>Paused</h1>
+                <p>Score {score.toLocaleString()} · Level {level} · {lives} hull remaining.</p>
+                <button className="btn" onClick={() => setPhase('playing')}><Play size={16} /> Resume</button>
+                <button className="btn ghost" onClick={start}><RotateCcw size={15} /> Restart</button>
+              </>
+            )}
+            {phase === 'gameover' && (
+              <>
+                <div className="eyebrow">STATION OVERRUN</div>
+                <h1>Game <em>Over</em></h1>
+                <p>Final score <strong>{score.toLocaleString()}</strong> · {kills} kills · reached level {level}.</p>
+                {score >= highScore && score > 0 && <div className="best gold">NEW BEST SCORE</div>}
+                <button className="btn" onClick={start}><RotateCcw size={16} /> Fly Again</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Webcam mirror */}
+      <div className="cam glass">
+        <video ref={videoRef} muted playsInline />
+        <span>CAM FEED</span>
       </div>
     </div>
   );
 }
-
-export default App;
