@@ -107,6 +107,25 @@ export default function App() {
     };
   }, [start]);
 
+  // StringTune split-text reveal — menu title only, lazy-loaded, torn down on leave
+  useEffect(() => {
+    if (phase !== 'menu') return undefined;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
+    let tune = null;
+    let cancelled = false;
+    (async () => {
+      const [{ default: StringTune }, { StringSplit }] = await Promise.all([
+        import('@fiddle-digital/string-tune/core'),
+        import('@fiddle-digital/string-tune/text'),
+      ]);
+      if (cancelled) return;
+      tune = StringTune.getInstance();
+      tune.use(StringSplit);
+      tune.start(60);
+    })().catch(() => { /* title stays plain if the effect fails to load */ });
+    return () => { cancelled = true; if (tune) tune.destroy(); };
+  }, [phase]);
+
   const toggleMute = () => {
     setMutedUi((m) => { setMuted(!m); return !m; });
   };
@@ -187,7 +206,7 @@ export default function App() {
             {phase === 'menu' && (
               <>
                 <div className="eyebrow">GARGANTUA SECTOR DEFENCE</div>
-                <h1>Space <em>Blaster</em></h1>
+                <h1 className="menu-title" string="split" string-split="line[center]|char-line[start]">Space <em>Blaster</em></h1>
                 <p>Hostiles are riding the accretion disk toward the station. Steer with your hand — pinch to fire — or fall back to mouse and click. Don't let them through.</p>
                 <div className="legend">
                   <span><i className="sw drone" /> Drone · 100</span>

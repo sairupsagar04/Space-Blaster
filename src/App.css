@@ -96,6 +96,19 @@
   font-size: clamp(42px, 7vw, 62px); line-height: 1.05; margin: 16px 0 14px;
 }
 .card h1 em { font-style: italic; color: var(--gold); }
+/* StringTune split-text reveal (menu title) */
+.menu-title .-s-line { overflow: hidden; padding-bottom: .12em; margin-bottom: -.12em; }
+.menu-title .-s-char {
+  display: inline-block;
+  transform: translateY(110%) rotate(4deg);
+  opacity: 0;
+  animation: charReveal .8s cubic-bezier(.2,0,0,1) forwards;
+  animation-delay: calc(var(--charLine-start, 0) * .045s);
+}
+@keyframes charReveal { to { transform: translateY(0) rotate(0); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .menu-title .-s-char { animation: none; transform: none; opacity: 1; }
+}
 .card p { color: var(--muted); font-weight: 300; font-size: 15px; line-height: 1.75; }
 .card p strong { color: var(--ink); font-weight: 500; }
 .legend {
