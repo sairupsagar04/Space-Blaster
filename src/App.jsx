@@ -163,7 +163,7 @@ export default function App() {
           <div className="panel glass score-panel">
             <div className="label">SCORE</div>
             <div className="score">{score.toString().padStart(6, '0')}</div>
-            <div className="sub">LEVEL {level} · COMBO ×{combo} · BEST {highScore.toString().padStart(6, '0')}</div>
+            <div className="sub" aria-live="polite">LEVEL {level} · COMBO ×{combo} · BEST {highScore.toString().padStart(6, '0')}</div>
             <div className="meter" role="progressbar" aria-label={`Progress to level ${level + 1}`} aria-valuemin={0} aria-valuemax={KILLS_PER_LEVEL} aria-valuenow={kills % KILLS_PER_LEVEL}><i style={{ width: `${levelProgress * 100}%` }} /></div>
           </div>
 
@@ -188,9 +188,9 @@ export default function App() {
           </div>
           <div className="hud-actions">
             {phase === 'playing' && (
-              <button className="icon-btn glass" onClick={() => setPhase('paused')} aria-label="Pause"><Pause size={16} /></button>
+              <button type="button" className="icon-btn glass" onClick={() => setPhase('paused')} aria-label="Pause"><Pause size={16} /></button>
             )}
-            <button className="icon-btn glass" onClick={toggleMute} aria-label={mutedUi ? "Unmute" : "Mute"} aria-pressed={mutedUi}>
+            <button type="button" className="icon-btn glass" onClick={toggleMute} aria-label={mutedUi ? "Unmute" : "Mute"} aria-pressed={mutedUi}>
               {mutedUi ? <VolumeX size={16} /> : <Volume2 size={16} />}
             </button>
           </div>
@@ -217,7 +217,7 @@ export default function App() {
                   <span><i className="sw tank" /> Tank · 300 · 4 HP · from L3</span>
                 </div>
                 <div className="telemetry" aria-hidden="true"><span>SECTOR 07</span><span>ORBIT STABLE</span><span>THREAT RISING</span></div>
-                <button className="btn" onClick={start} autoFocus><Play size={16} /> Launch</button>
+                <button type="button" className="btn" onClick={start} autoFocus><Play size={16} /> Launch</button>
                 <div className="keys"><span><kbd>Enter</kbd> launch</span><span><kbd>Space</kbd> fire</span><span><kbd>P</kbd> pause</span><span><kbd>M</kbd> mute</span></div>
                 {highScore > 0 && <div className="best">BEST {highScore.toString().padStart(6, '0')}</div>}
               </>
@@ -227,8 +227,8 @@ export default function App() {
                 <div className="eyebrow">HOLDING POSITION</div>
                 <h1>Paused</h1>
                 <p>Score {score.toLocaleString()} · Level {level} · {lives} hull remaining.</p>
-                <button className="btn" onClick={() => setPhase('playing')} autoFocus><Play size={16} /> Resume</button>
-                <button className="btn ghost" onClick={start}><RotateCcw size={15} /> Restart</button>
+                <button type="button" className="btn" onClick={() => setPhase('playing')} autoFocus><Play size={16} /> Resume</button>
+                <button type="button" className="btn ghost" onClick={start}><RotateCcw size={15} /> Restart</button>
               </>
             )}
             {phase === 'gameover' && (
@@ -237,7 +237,7 @@ export default function App() {
                 <h1>Game <em>Over</em></h1>
                 <p>Final score <strong>{score.toLocaleString()}</strong> · {kills} kills · reached level {level}.</p>
                 {score >= highScore && score > 0 && <div className="best gold">NEW BEST SCORE</div>}
-                <button className="btn" onClick={start} autoFocus><RotateCcw size={16} /> Fly Again</button>
+                <button type="button" className="btn" onClick={start} autoFocus><RotateCcw size={16} /> Fly Again</button>
               </>
             )}
           </div>
