@@ -30,6 +30,7 @@ export default function App() {
   phaseRef.current = phase;
 
   const level = Math.floor(kills / KILLS_PER_LEVEL) + 1;
+  const levelProgress = (kills % KILLS_PER_LEVEL) / KILLS_PER_LEVEL;
 
   const start = useCallback(() => {
     entities.current = { lasers: [], enemies: [], explosions: [] };
@@ -163,6 +164,7 @@ export default function App() {
             <div className="label">SCORE</div>
             <div className="score">{score.toString().padStart(6, '0')}</div>
             <div className="sub">LEVEL {level} · COMBO ×{combo} · BEST {highScore.toString().padStart(6, '0')}</div>
+            <div className="meter" role="progressbar" aria-label={`Progress to level ${level + 1}`} aria-valuemin={0} aria-valuemax={KILLS_PER_LEVEL} aria-valuenow={kills % KILLS_PER_LEVEL}><i style={{ width: `${levelProgress * 100}%` }} /></div>
           </div>
 
           <div className="panel glass right">
@@ -173,6 +175,7 @@ export default function App() {
               ))}
             </div>
             <div className="sub">{kills} KILLS</div>
+            <div className="meter hull" role="progressbar" aria-label="Hull integrity" aria-valuemin={0} aria-valuemax={START_LIVES} aria-valuenow={lives}><i style={{ width: `${(lives / START_LIVES) * 100}%` }} /></div>
           </div>
         </div>
 
@@ -187,7 +190,7 @@ export default function App() {
             {phase === 'playing' && (
               <button className="icon-btn glass" onClick={() => setPhase('paused')} aria-label="Pause"><Pause size={16} /></button>
             )}
-            <button className="icon-btn glass" onClick={toggleMute} aria-label="Mute">
+            <button className="icon-btn glass" onClick={toggleMute} aria-label={mutedUi ? "Unmute" : "Mute"} aria-pressed={mutedUi}>
               {mutedUi ? <VolumeX size={16} /> : <Volume2 size={16} />}
             </button>
           </div>
@@ -202,7 +205,7 @@ export default function App() {
       {/* Overlays */}
       {phase !== 'playing' && (
         <div className="overlay">
-          <div className="card glass">
+          <div className="card glass" role="dialog" aria-modal="true" aria-label={phase}>
             {phase === 'menu' && (
               <>
                 <div className="eyebrow">GARGANTUA SECTOR DEFENCE</div>
@@ -213,7 +216,9 @@ export default function App() {
                   <span><i className="sw dart" /> Dart · 150 · from L2</span>
                   <span><i className="sw tank" /> Tank · 300 · 4 HP · from L3</span>
                 </div>
-                <button className="btn" onClick={start}><Play size={16} /> Launch</button>
+                <div className="telemetry" aria-hidden="true"><span>SECTOR 07</span><span>ORBIT STABLE</span><span>THREAT RISING</span></div>
+                <button className="btn" onClick={start} autoFocus><Play size={16} /> Launch</button>
+                <div className="keys"><span><kbd>Enter</kbd> launch</span><span><kbd>Space</kbd> fire</span><span><kbd>P</kbd> pause</span><span><kbd>M</kbd> mute</span></div>
                 {highScore > 0 && <div className="best">BEST {highScore.toString().padStart(6, '0')}</div>}
               </>
             )}
@@ -222,7 +227,7 @@ export default function App() {
                 <div className="eyebrow">HOLDING POSITION</div>
                 <h1>Paused</h1>
                 <p>Score {score.toLocaleString()} · Level {level} · {lives} hull remaining.</p>
-                <button className="btn" onClick={() => setPhase('playing')}><Play size={16} /> Resume</button>
+                <button className="btn" onClick={() => setPhase('playing')} autoFocus><Play size={16} /> Resume</button>
                 <button className="btn ghost" onClick={start}><RotateCcw size={15} /> Restart</button>
               </>
             )}
@@ -232,7 +237,7 @@ export default function App() {
                 <h1>Game <em>Over</em></h1>
                 <p>Final score <strong>{score.toLocaleString()}</strong> · {kills} kills · reached level {level}.</p>
                 {score >= highScore && score > 0 && <div className="best gold">NEW BEST SCORE</div>}
-                <button className="btn" onClick={start}><RotateCcw size={16} /> Fly Again</button>
+                <button className="btn" onClick={start} autoFocus><RotateCcw size={16} /> Fly Again</button>
               </>
             )}
           </div>
