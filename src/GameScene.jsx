@@ -6,100 +6,273 @@ import * as THREE from 'three';
 import { sfx } from './game/audio.js';
 
 // ---------------------------------------------------------------------------
-// Gargantua — a black hole backdrop: event horizon, photon ring, a particle
-// accretion disk with Kepler motion, and the lensed arc of the far side of
-// the disk bending over the top (the Interstellar signature).
+// Gargantua — analytic shader black hole. A camera-facing quad renders the
+// shadow, photon ring, Doppler-beamed turbulent accretion disk, and the
+// gravitationally lensed far side of the disk arcing over/under the shadow
+// (the Interstellar signature), plus a faint Einstein-ring star distortion.
+// Sparse 3D embers add parallax depth. No torus/rings — those read as Saturn.
 // ---------------------------------------------------------------------------
+const BH_VERTEX = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const BH_FRAGMENT = /* glsl */ `
+  precision highp float;
+  varying vec2 vUv;
+  uniform float uTime;
+
+  float hash(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+  }
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash(i);
+    float b = hash(i + vec2(1.0, 0.0));
+    float c = hash(i + vec2(0.0, 1.0));
+    float d = hash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+  float fbm(vec2 p) {
+    float v = 0.0;
+    float amp = 0.55;
+    for (int i = 0; i < OCTAVES; i++) {
+      v += amp * noise(p);
+      p = p * 2.13 + vec2(17.3, 9.1);
+      amp *= 0.5;
+    }
+    return v;
+  }
+  // Blackbody-ish ramp: deep red -> orange -> gold -> white-hot.
+  vec3 heatColor(float t) {
+    vec3 c = mix(vec3(0.35, 0.05, 0.01), vec3(0.85, 0.28, 0.03), smoothstep(0.0, 0.45, t));
+    c = mix(c, vec3(1.0, 0.62, 0.16), smoothstep(0.45, 0.75, t));
+    c = mix(c, vec3(1.0, 0.90, 0.68), smoothstep(0.75, 0.97, t));
+    return c;
+  }
+  // Turbulent disk emission at polar coords. Differential rotation: inner
+  // material orbits faster (Kepler), shearing the noise into streaks.
+  // Seamless in angle via cos/sin embedding.
+  vec3 diskEmission(float r, float theta, float doppler) {
+    float omega = uTime * 0.85 / pow(max(r, 1.05), 1.5);
+    float th = theta + omega;
+    vec2 circ = vec2(cos(th), sin(th));
+    float streak = fbm(circ * 2.1 + vec2(log(r) * 5.5, -uTime * 0.05));
+    float fine = fbm(circ * 5.5 + vec2(log(r) * 14.0, uTime * 0.08));
+    float turb = 0.45 + 0.85 * streak + 0.55 * fine;
+    // Temperature falls with radius; inner rim is white-hot.
+    float heat = clamp(1.65 - (r - 1.3) * 0.42, 0.05, 1.0);
+    vec3 col = heatColor(heat);
+    // Doppler beaming: approaching side brighter + bluer, receding dimmer + redder.
+    col *= 0.55 + 1.55 * doppler;
+    col = mix(col, col * vec3(0.92, 0.98, 1.18), doppler * 0.55);
+    col = mix(col, col * vec3(1.10, 0.72, 0.55), (1.0 - doppler) * 0.45);
+    float radial = exp(-max(r - 1.55, 0.0) * 0.85) * smoothstep(1.28, 1.48, r);
+    return col * turb * radial * 1.9;
+  }
+  float starLayer(vec2 p, float scale) {
+    vec2 g = p * scale;
+    vec2 id = floor(g);
+    vec2 f = fract(g) - 0.5;
+    float h = hash(id);
+    if (h < 0.82) return 0.0;
+    vec2 offs = vec2(hash(id + 7.0), hash(id + 13.0)) - 0.5;
+    float d = length(f - offs * 0.7);
+    return smoothstep(0.10, 0.0, d) * (0.4 + 0.6 * hash(id + 3.0));
+  }
+
+  void main() {
+    // p in units of shadow radius. Quad spans 7.4 x 4.6 radii.
+    vec2 p = vec2((vUv.x - 0.5) * 7.4, (vUv.y - 0.5) * 4.6);
+    float r = length(p);
+    float theta = atan(p.y, p.x);
+    vec3 col = vec3(0.0);
+    float alpha = 0.0;
+
+    // --- Lensed background stars: radial distortion + Einstein ring glow ---
+    vec2 lp = p * (1.0 + 0.55 / (r * r + 0.35));
+    float stars = starLayer(lp, 3.0) + 0.6 * starLayer(lp + 4.7, 5.5);
+    float einstein = exp(-pow(r - 1.38, 2.0) * 7.0);
+    col += vec3(0.75, 0.85, 1.0) * stars * (0.25 + 1.3 * einstein);
+    alpha = max(alpha, clamp(stars * (0.3 + einstein), 0.0, 0.85));
+    // Warm ambient glow, tightly bound to the hole (not a sphere shell).
+    float glow = exp(-r * 1.35) * 0.35;
+    col += vec3(1.0, 0.55, 0.18) * glow;
+    alpha = max(alpha, glow * 0.8);
+
+    // --- Lensed far side of the disk: arcs over (thick) and under (thin) ---
+    float rl = length(vec2(p.x * 0.94, p.y));
+    float sideFade = smoothstep(0.03, 0.55, abs(p.y)) * smoothstep(2.6, 1.9, abs(p.x));
+    float dopplerArc = clamp(0.5 - p.x / max(rl, 0.001) * 0.5, 0.0, 1.0);
+    float topBand = smoothstep(1.08, 1.30, rl) * smoothstep(1.80, 1.45, rl) * step(0.0, p.y);
+    float botBand = smoothstep(1.06, 1.22, rl) * smoothstep(1.52, 1.32, rl) * step(p.y, 0.0);
+    float arcMask = (topBand + botBand * 0.75) * sideFade;
+    if (arcMask > 0.001) {
+      vec3 arc = diskEmission(rl + 0.55, theta, dopplerArc) * arcMask * 0.95;
+      col += arc;
+      alpha = max(alpha, clamp(arcMask * 1.15, 0.0, 0.97));
+    }
+
+    // --- Direct disk, far half (behind the shadow, visible at the sides) ---
+    float doppler = clamp(0.5 - p.x / max(abs(p.x) + 0.9, 0.001) * 0.62, 0.0, 1.0);
+    float rEff = length(vec2(p.x, p.y * 2.3));
+    float xFade = smoothstep(3.55, 2.95, abs(p.x));
+    float backCenter = 0.04 - 0.03 * exp(-pow(p.x / 1.6, 2.0));
+    float backBand = exp(-pow((p.y - backCenter) / 0.11, 2.0)) * xFade
+      * smoothstep(0.85, 1.45, abs(p.x));
+    if (backBand > 0.001) {
+      col += diskEmission(max(rEff, 1.35), theta, doppler) * backBand * 0.8;
+      alpha = max(alpha, clamp(backBand * 1.05, 0.0, 0.97));
+    }
+
+    // --- Event horizon shadow: pure black, occludes everything behind ---
+    float shadow = smoothstep(1.02, 0.985, r);
+    col = mix(col, vec3(0.0), shadow);
+    alpha = max(alpha, shadow);
+
+    // --- Photon ring: razor-thin bright ring + faint secondary ---
+    float ring = exp(-pow((r - 1.075) / 0.022, 2.0));
+    float ring2 = exp(-pow((r - 1.16) / 0.045, 2.0)) * 0.35;
+    float ringDoppler = 0.65 + 0.7 * clamp(0.5 - p.x / max(r, 0.001) * 0.5, 0.0, 1.0);
+    col += vec3(1.0, 0.88, 0.66) * (ring * 2.6 + ring2) * ringDoppler;
+    alpha = max(alpha, clamp(ring + ring2, 0.0, 1.0));
+
+    // --- Direct disk, near half: crosses in front of the shadow's lower
+    //     limb, dipping around it — the Gargantua foreground band. ---
+    float frontCenter = -0.80 * exp(-pow(p.x / 1.55, 2.0)) - 0.02;
+    float thickness = 0.085 + 0.055 * smoothstep(0.0, 3.2, abs(p.x));
+    float frontBand = exp(-pow((p.y - frontCenter) / thickness, 2.0)) * xFade;
+    if (frontBand > 0.001) {
+      vec3 front = diskEmission(max(rEff, 1.38), theta, doppler) * frontBand;
+      col += front;
+      alpha = max(alpha, clamp(frontBand * 1.2, 0.0, 0.98));
+    }
+
+    if (alpha < 0.003) discard;
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
 function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
-  const diskRef = useRef();
-  const arcRef = useRef();
-  const COUNT = 2600;
+  const quadRef = useRef();
+  const matRef = useRef();
+  const timeRef = useRef(0);
 
-  const { diskGeo, arcGeo } = useMemo(() => {
-    const make = (lensed) => {
-      const pos = new Float32Array(COUNT * 3);
-      const col = new Float32Array(COUNT * 3);
-      const meta = [];
-      const c = new THREE.Color();
-      for (let i = 0; i < COUNT; i++) {
-        const rr = radius * (1.45 + Math.pow(Math.random(), 1.9) * 2.1);
-        const a = Math.random() * Math.PI * 2;
-        meta.push({ rr, a, sp: 0.5 / Math.pow(rr / radius, 1.5) });
-        const heat = Math.max(0, 1 - (rr / radius - 1.55) / 2.6);
-        c.setHSL(0.085 + heat * 0.04, 0.98, 0.48 + heat * 0.40);
-        col.set([c.r, c.g, c.b], i * 3);
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      geo.userData = { meta, lensed };
-      return geo;
+  const { reduced, lowQuality } = useMemo(() => {
+    if (typeof window === 'undefined') return { reduced: false, lowQuality: false };
+    return {
+      reduced: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+      lowQuality:
+        window.matchMedia('(pointer: coarse)').matches ||
+        window.innerWidth < 760 ||
+        (navigator.hardwareConcurrency || 8) <= 4,
     };
-    return { diskGeo: make(false), arcGeo: make(true) };
-  }, [radius]);
+  }, []);
 
-  const update = (geo, dt) => {
-    const pos = geo.attributes.position.array;
-    const { meta, lensed } = geo.userData;
+  const uniforms = useMemo(() => ({ uTime: { value: 0 } }), []);
+  const fragmentShader = useMemo(
+    () => BH_FRAGMENT.replace('OCTAVES', lowQuality ? '2' : '4'),
+    [lowQuality],
+  );
+
+  // Sparse embers for parallax depth; colour updated per-frame for Doppler.
+  const COUNT = lowQuality ? 320 : 800;
+  const emberGeo = useMemo(() => {
+    const pos = new Float32Array(COUNT * 3);
+    const col = new Float32Array(COUNT * 3);
+    const meta = [];
+    for (let i = 0; i < COUNT; i++) {
+      const rr = radius * (1.42 + Math.pow(Math.random(), 1.7) * 1.95);
+      meta.push({ rr, a: Math.random() * Math.PI * 2, sp: 0.55 / Math.pow(rr / radius, 1.5), j: (Math.random() - 0.5) * 0.14 });
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.userData = { meta };
+    return geo;
+  }, [radius, COUNT]);
+
+  const sprite = useMemo(() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.35, 'rgba(255,255,255,0.55)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  }, []);
+
+  useFrame((state, dt) => {
+    const step = Math.min(dt, 0.05) * (reduced ? 0.06 : 1);
+    timeRef.current += step;
+    if (matRef.current) matRef.current.uniforms.uTime.value = timeRef.current;
+    if (quadRef.current) quadRef.current.lookAt(state.camera.position);
+
+    const pos = emberGeo.attributes.position.array;
+    const col = emberGeo.attributes.color.array;
+    const { meta } = emberGeo.userData;
+    const c = new THREE.Color();
     for (let i = 0; i < meta.length; i++) {
       const p = meta[i];
-      p.a += p.sp * dt;
-      const sin = Math.sin(p.a);
+      p.a += p.sp * step;
       const cos = Math.cos(p.a);
-      if (lensed && sin > 0) { pos.set([0, -999, 0], i * 3); continue; } // far side only
-      const lens = lensed
-        ? Math.exp(-Math.pow(p.rr / radius - 1.65, 2)) * radius * 1.35 * Math.pow(Math.abs(cos), 0.4)
-        : 0;
-      pos[i * 3] = cos * p.rr;
-      pos[i * 3 + 1] = sin * p.rr * 0.16 + lens;
-      pos[i * 3 + 2] = sin * p.rr * 0.30;
+      const sin = Math.sin(p.a);
+      const x = cos * p.rr;
+      let y;
+      let z = sin * p.rr * 0.22;
+      if (sin > 0) {
+        // Near side: dip in front of the shadow's lower limb.
+        y = sin * p.rr * 0.10 - radius * 0.80 * Math.exp(-Math.pow(x / (radius * 1.55), 2)) + p.j;
+      } else if (Math.abs(x) < radius * 1.25) {
+        // Far side behind the shadow: lensed up into the top arc.
+        y = Math.sqrt(Math.max(0, Math.pow(radius * 1.42, 2) - x * x)) * 0.92 + p.j;
+        z = -radius * 0.3;
+      } else {
+        y = sin * p.rr * 0.10 + radius * 0.06 + p.j;
+      }
+      pos.set([x, y, z], i * 3);
+      // Doppler: approaching (left) white-gold bright, receding deep orange dim.
+      const doppler = 0.5 - cos * 0.5;
+      const heat = Math.max(0, 1 - (p.rr / radius - 1.5) / 2.2);
+      c.setHSL(0.075 + heat * 0.045 + doppler * 0.02, 0.98 - doppler * 0.25, 0.30 + heat * 0.30 + doppler * 0.28);
+      col.set([c.r, c.g, c.b], i * 3);
     }
-    geo.attributes.position.needsUpdate = true;
-  };
-
-  useFrame((_, dt) => {
-    const step = Math.min(dt, 0.05);
-    update(diskGeo, step);
-    update(arcGeo, step);
+    emberGeo.attributes.position.needsUpdate = true;
+    emberGeo.attributes.color.needsUpdate = true;
   });
 
   return (
     <group position={position}>
-      {/* ambient glow */}
-      <mesh>
-        <sphereGeometry args={[radius * 2.5, 32, 32]} />
-        <meshBasicMaterial color="#ff9a3c" transparent opacity={0.045} depthWrite={false} />
+      <mesh ref={quadRef} renderOrder={1}>
+        <planeGeometry args={[radius * 7.4, radius * 4.6]} />
+        <shaderMaterial
+          ref={matRef}
+          args={[{ uniforms, vertexShader: BH_VERTEX, fragmentShader, transparent: true, depthWrite: false }]}
+        />
       </mesh>
-      {/* accretion disk + lensed arc */}
-      <points ref={diskRef} geometry={diskGeo}>
-        <pointsMaterial size={0.07} vertexColors transparent opacity={0.95} depthWrite={false} blending={THREE.AdditiveBlending} sizeAttenuation />
+      <points geometry={emberGeo} renderOrder={2}>
+        <pointsMaterial
+          size={0.085}
+          map={sprite}
+          vertexColors
+          transparent
+          opacity={0.85}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          sizeAttenuation
+          fog={false}
+        />
       </points>
-      <points ref={arcRef} geometry={arcGeo}>
-        <pointsMaterial size={0.075} vertexColors transparent opacity={0.9} depthWrite={false} blending={THREE.AdditiveBlending} sizeAttenuation />
-      </points>
-      {/* bright inner disk edge — the hot rim just outside the horizon */}
-      <mesh rotation={[Math.PI / 2.18, 0, 0]} scale={[1, 1, 1]}>
-        <ringGeometry args={[radius * 1.42, radius * 1.95, 128]} />
-        <meshBasicMaterial color="#ffd9a0" transparent opacity={0.30} side={THREE.DoubleSide} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
-      </mesh>
-      <mesh rotation={[Math.PI / 2.18, 0, 0]}>
-        <ringGeometry args={[radius * 1.95, radius * 2.9, 128]} />
-        <meshBasicMaterial color="#ff9a3c" transparent opacity={0.10} side={THREE.DoubleSide} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
-      </mesh>
-      {/* event horizon */}
-      <mesh>
-        <sphereGeometry args={[radius, 48, 48]} />
-        <meshBasicMaterial color="#000000" />
-      </mesh>
-      {/* photon ring */}
-      <mesh>
-        <torusGeometry args={[radius * 1.10, radius * 0.035, 16, 160]} />
-        <meshBasicMaterial color="#ffe9c4" toneMapped={false} />
-      </mesh>
-      <mesh>
-        <torusGeometry args={[radius * 1.17, radius * 0.09, 16, 160]} />
-        <meshBasicMaterial color="#ff9a3c" transparent opacity={0.28} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
-      </mesh>
       <pointLight color="#ffb066" intensity={260} distance={90} decay={1.8} />
     </group>
   );
