@@ -14,18 +14,26 @@ in code.
 |---|---|
 | Move hand in front of camera | Steer |
 | Pinch thumb + index finger | Fire |
-| Mouse move / hold click | Steer / fire (fallback) |
+| Mouse move / hold click, or `WASD`/arrows | Steer / fire (fallback) |
 | `SPACE` | Fire |
+| `SHIFT` or `E` | Dash / boost (2.2 s cooldown) |
+| Touch: left thumb / right thumb | Virtual joystick steer / aim + fire |
 | `P` or `ESC` | Pause |
-| `M` | Mute |
+| `R` | Instant restart |
+| `M` | Mute (persisted) |
 | `ENTER` | Start / restart |
 
 Camera access is optional — without it, the game runs on mouse control.
 
 ## Gameplay
 
-- **3 hull points.** Every enemy that slips past costs one.
-- **Levels** every 10 kills: spawns quicken, enemies speed up.
+- **3 hull points + shield.** The shield absorbs one breach, then
+  recharges over 12 s; further breaches cost hull.
+- **Heat.** Sustained fire overheats the cannons and locks them until
+  they cool — pace your shots.
+- **Dash.** A short boost burst with FOV kick; the starfield streams
+  faster while boosting.
+- **Waves** every 10 kills: spawns quicken, enemies speed up.
 - **Enemy classes**
   - *Drone* — 100 pts, standard approach.
   - *Dart* — 150 pts, fast, weaves side to side (from level 2).

@@ -1,14 +1,15 @@
-/* Reset layout bounds */
+/* Reset layout bounds — visual-viewport vars set in App.jsx keep the
+   game exactly full-screen on mobile (URL bar / orientation) with no
+   scrollbars and no clipped HUD. */
 html, body, #root {
   margin: 0;
   padding: 0;
-  width: 100vw;
-  height: 100vh;
-  background-color: #000000;
+  width: var(--app-w, 100vw);
+  height: var(--app-h, 100dvh);
+  background-color: #04060c;
   overflow: hidden;
+  overscroll-behavior: none;
   box-sizing: border-box;
 }
-
-*, *:before, *:after {
-  box-sizing: inherit;
-}
+*, *:before, *:after { box-sizing: inherit; }
+canvas { display: block; touch-action: none; }

@@ -1,10 +1,12 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
-import { Stars } from '@react-three/drei';
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { sfx } from './game/audio.js';
 import { rayFromNdc, chooseAimPoint } from './game/aim.js';
+import { advanceFixed, stepHeat, addShotHeat, stepDash, triggerDash, dashCharge, stepShip, sweptHit, DASH_SPEED } from './game/sim.js';
+import { StarLayers, Nebula, CameraRig, EffectsPool } from './scene/Environment.jsx';
+import { glowTexture } from './game/glowTexture.js';
 
 // ---------------------------------------------------------------------------
 // Gargantua — analytic shader black hole. A camera-facing quad renders the
@@ -289,60 +291,153 @@ const BlackHole = memo(function BlackHole({ position = [6.8, 2.6, -30], radius =
 // Bullets converge on the rock under the crosshair (lead applied), or on
 // the spawn plane when aiming at empty space — see game/aim.js. A fixed
 // convergence plane only lines up at that one depth.
-const PlayerShip = memo(function PlayerShip({ controlRef, playing, frozen, onFire, entities }) {
+const PlayerShip = memo(function PlayerShip({ controlRef, playing, frozen, onFire, entities, hudRef, fxRef }) {
   const ship = useRef();
   const glowL = useRef();
   const glowR = useRef();
-  const lastShot = useRef(0);
+  const trailL = useRef();
+  const trailR = useRef();
+  const flashL = useRef();
+  const flashR = useRef();
+  const shieldMesh = useRef();
+  const phys = useRef({ x: 0, y: -0.55, vx: 0, vy: 0 });
+  const heatState = useRef({ heat: 0, overheated: false });
+  const dashState = useRef({ dashT: 0, cooldown: 0 });
+  const dashVel = useRef({ x: 0, y: 0 });
+  const acc = useRef(0);
+  const simTime = useRef(0);
+  const lastShot = useRef(-Infinity);
+  const flashT = useRef({ '-1': -9, 1: -9 });
   const barrel = useRef(1);
-  const prev = useRef({ x: 0, y: 0 });
   const wasPlaying = useRef(false);
+  const overheatWarned = useRef(false);
 
   useFrame((state, dt) => {
     if (!ship.current || frozen) return;
-    // Fresh trigger on resume/restart: first shot is immediate, never
-    // blocked by a lastShot timestamp from before the pause.
-    if (playing && !wasPlaying.current) lastShot.current = -Infinity;
-    wasPlaying.current = playing;
-    const step = Math.min(dt, 0.05);
-    const c = controlRef.current;
-    const useHand = c.handActive;
-    // WASD / arrows integrate a virtual stick; any key press takes over
-    // from the mouse until the player moves the mouse again.
-    const kx = (c.keys.has('KeyD') || c.keys.has('ArrowRight') ? 1 : 0) - (c.keys.has('KeyA') || c.keys.has('ArrowLeft') ? 1 : 0);
-    const ky = (c.keys.has('KeyW') || c.keys.has('ArrowUp') ? 1 : 0) - (c.keys.has('KeyS') || c.keys.has('ArrowDown') ? 1 : 0);
-    if (kx || ky) {
-      c.keyX = THREE.MathUtils.clamp(c.keyX + kx * step * 2.4, -1, 1);
-      c.keyY = THREE.MathUtils.clamp(c.keyY + ky * step * 2.4, -1, 1);
-      c.mouseX = c.keyX; c.mouseY = c.keyY;
+    if (playing && !wasPlaying.current) {
+      // Fresh trigger + systems on resume/restart: first shot immediate,
+      // no heat/dash state carried across pause.
+      lastShot.current = -Infinity;
+      heatState.current = { heat: 0, overheated: false };
+      dashState.current = { dashT: 0, cooldown: 0 };
+      controlRef.current.dashQueued = false;
     }
-    const ix = useHand ? c.handX : c.mouseX;
-    const iy = useHand ? c.handY : c.mouseY;
-    const firing = playing && (c.handFiring || c.mouseFiring || c.keyFiring);
-    // Ship stays inside the visible frustum at its depth (camera z=5,
-    // ship z=2.9, fov 65): half-height there is ~1.34 world units.
+    wasPlaying.current = playing;
+    const c = controlRef.current;
+    const frameDt = Math.min(dt, 0.05);
+    // Hit-stop: brief slow-motion on kills/breaches (fxRef set by World).
+    const scale = performance.now() < fxRef.current.hitStopUntil ? 0.14 : 1;
+
+    const useHand = c.handActive;
+    const ix = useHand ? c.handX : c.touchAimActive ? c.touchAimX : c.mouseX;
+    const iy = useHand ? c.handY : c.touchAimActive ? c.touchAimY : c.mouseY;
     const aspect = state.viewport.aspect || 1.78;
-    const tx = THREE.MathUtils.clamp(ix, -1, 1) * Math.min(2.6, 1.34 * aspect * 0.72);
-    const ty = THREE.MathUtils.clamp(iy, -1, 1) * 0.95 - 0.55;
-    const k = 1 - Math.pow(0.0001, step); // frame-rate independent smoothing
-    ship.current.position.x += (tx - ship.current.position.x) * k;
-    ship.current.position.y += (ty - ship.current.position.y) * k;
-    ship.current.position.z = 2.9 + Math.sin(state.clock.elapsedTime * 1.6) * 0.045;
+    const maxX = Math.min(2.6, 1.34 * aspect * 0.72);
 
-    const vx = (ship.current.position.x - prev.current.x) / Math.max(step, 0.001);
-    const vy = (ship.current.position.y - prev.current.y) / Math.max(step, 0.001);
-    prev.current.x = ship.current.position.x; prev.current.y = ship.current.position.y;
-    ship.current.rotation.z = THREE.MathUtils.lerp(ship.current.rotation.z, THREE.MathUtils.clamp(-vx * 0.16, -0.65, 0.65), 0.12);
-    ship.current.rotation.x = THREE.MathUtils.lerp(ship.current.rotation.x, THREE.MathUtils.clamp(vy * 0.07, -0.35, 0.35), 0.12);
-    ship.current.rotation.y = THREE.MathUtils.lerp(ship.current.rotation.y, THREE.MathUtils.clamp(-vx * 0.05, -0.3, 0.3), 0.12);
+    // Fixed-timestep physics (120 Hz): identical trajectory at any refresh
+    // rate. WASD integrates a virtual stick inside the same fixed steps.
+    acc.current = advanceFixed(acc.current, frameDt * scale, (h) => {
+      simTime.current += h;
+      const kx = (c.keys.has('KeyD') || c.keys.has('ArrowRight') ? 1 : 0) - (c.keys.has('KeyA') || c.keys.has('ArrowLeft') ? 1 : 0);
+      const ky = (c.keys.has('KeyW') || c.keys.has('ArrowUp') ? 1 : 0) - (c.keys.has('KeyS') || c.keys.has('ArrowDown') ? 1 : 0);
+      if (kx || ky) {
+        c.keyX = THREE.MathUtils.clamp(c.keyX + kx * h * 2.4, -1, 1);
+        c.keyY = THREE.MathUtils.clamp(c.keyY + ky * h * 2.4, -1, 1);
+        c.mouseX = c.keyX; c.mouseY = c.keyY;
+      }
+      // Steer target: virtual joystick (mobile) overrides aim-follow.
+      const sx = c.joyActive ? c.joyX : THREE.MathUtils.clamp(ix, -1, 1);
+      const sy = c.joyActive ? c.joyY : THREE.MathUtils.clamp(iy, -1, 1);
+      const target = { x: sx * maxX, y: sy * 0.95 - 0.55 };
+      stepDash(dashState.current, h);
+      stepHeat(heatState.current, h);
+      // Dash impulse decays through the spring as extra acceleration.
+      const dv = dashState.current.dashT > 0 ? dashVel.current : null;
+      stepShip(phys.current, target, h, dv ? { x: dv.x * 14, y: dv.y * 14 } : null);
+      phys.current.x = THREE.MathUtils.clamp(phys.current.x, -maxX - 0.4, maxX + 0.4);
+      phys.current.y = THREE.MathUtils.clamp(phys.current.y, -1.65, 0.75);
+    });
 
-    const flicker = 2.6 + Math.sin(state.clock.elapsedTime * 42) * 0.7 + (firing ? 1.6 : 0);
+    // Dash trigger (Shift / E / BOOST button): burst along current steer
+    // direction, or straight ahead (pure speed) if steering is neutral.
+    if (playing && c.dashQueued) {
+      c.dashQueued = false;
+      if (triggerDash(dashState.current)) {
+        const sx = c.joyActive ? c.joyX : ix;
+        const sy = c.joyActive ? c.joyY : iy;
+        const len = Math.hypot(sx, sy);
+        dashVel.current = len > 0.18
+          ? { x: (sx / len) * DASH_SPEED * 0.42, y: (sy / len) * DASH_SPEED * 0.42 }
+          : { x: 0, y: 0 };
+        fxRef.current.shake = Math.max(fxRef.current.shake, 0.35);
+        sfx.dash();
+      }
+    }
+    const dashing = dashState.current.dashT > 0;
+    fxRef.current.dashing = dashing;
+    // Forward speed feel: starfield/nebula stream faster while dashing,
+    // gentle cruise otherwise; menu idles slow.
+    const targetSpeed = playing ? (dashing ? 3.1 : 1) : 0.32;
+    fxRef.current.speed += (targetSpeed - fxRef.current.speed) * Math.min(1, frameDt * 5);
+
+    const p = phys.current;
+    ship.current.position.x = p.x;
+    ship.current.position.y = p.y;
+    ship.current.position.z = 2.9 + Math.sin(state.clock.elapsedTime * 1.6) * 0.045 - (dashing ? 0.22 : 0);
+    // Banking/pitch from real velocity — the ship leans into movement.
+    ship.current.rotation.z = THREE.MathUtils.lerp(ship.current.rotation.z, THREE.MathUtils.clamp(-p.vx * 0.14, -0.7, 0.7), 0.18);
+    ship.current.rotation.x = THREE.MathUtils.lerp(ship.current.rotation.x, THREE.MathUtils.clamp(p.vy * 0.06, -0.35, 0.35), 0.18);
+    ship.current.rotation.y = THREE.MathUtils.lerp(ship.current.rotation.y, THREE.MathUtils.clamp(-p.vx * 0.045, -0.3, 0.3), 0.18);
+
+    const firingWanted = playing && (c.handFiring || c.mouseFiring || c.keyFiring || c.touchFiring);
+    const firing = firingWanted && !heatState.current.overheated;
+    const flicker = 2.6 + Math.sin(state.clock.elapsedTime * 42) * 0.7 + (firing ? 1.6 : 0) + (dashing ? 2.4 : 0);
     if (glowL.current) glowL.current.material.emissiveIntensity = flicker;
     if (glowR.current) glowR.current.material.emissiveIntensity = flicker;
+    const trailScale = dashing ? 2.6 : firing ? 1.35 : 1;
+    for (const tr of [trailL.current, trailR.current]) {
+      if (!tr) continue;
+      tr.scale.z += (trailScale - tr.scale.z) * Math.min(1, frameDt * 10);
+      tr.material.opacity = dashing ? 0.55 : 0.32;
+    }
+    // Muzzle flashes decay in ~60 ms.
+    for (const [ref, side] of [[flashL, -1], [flashR, 1]]) {
+      if (!ref.current) continue;
+      const age = simTime.current - flashT.current[side];
+      const k = Math.max(0, 1 - age / 0.07);
+      ref.current.visible = k > 0;
+      const sc = 0.25 + (1 - k) * 0.85;
+      ref.current.scale.set(sc, sc, 1);
+      ref.current.material.opacity = k * 0.95;
+    }
+    // Shield bubble: visible while the shield is charged and ready.
+    if (shieldMesh.current) {
+      const ready = hudRef.current.shield >= 0.999;
+      shieldMesh.current.visible = ready && playing;
+      if (ready) {
+        shieldMesh.current.material.opacity = 0.10 + 0.05 * Math.sin(state.clock.elapsedTime * 3.2);
+        shieldMesh.current.rotation.y += frameDt * 0.7;
+        shieldMesh.current.rotation.x += frameDt * 0.23;
+      }
+    }
+    // HUD telemetry (DOM bars read this in App's RAF — no React re-render).
+    hudRef.current.heat = heatState.current.heat / 100;
+    hudRef.current.overheated = heatState.current.overheated;
+    hudRef.current.dash = dashCharge(dashState.current);
+    hudRef.current.dashing = dashing;
+    hudRef.current.speed = fxRef.current.speed;
 
-    if (firing && state.clock.elapsedTime - lastShot.current > 0.13) {
-      lastShot.current = state.clock.elapsedTime;
+    if (heatState.current.overheated && !overheatWarned.current) {
+      overheatWarned.current = true;
+      sfx.overheat();
+    }
+    if (!heatState.current.overheated) overheatWarned.current = false;
+
+    if (firing && simTime.current - lastShot.current > 0.13) {
+      lastShot.current = simTime.current;
       barrel.current *= -1;
+      flashT.current[barrel.current] = simTime.current;
+      addShotHeat(heatState.current);
       // Crosshair ray from the same NDC the DOM crosshair is drawn at,
       // using the live camera fov/aspect/position. Converge on the rock
       // under the crosshair (with lead) so the tracer crosses the
@@ -416,10 +511,20 @@ const PlayerShip = memo(function PlayerShip({ controlRef, playing, frozen, onFir
             <cylinderGeometry args={[0.055, 0.055, 0.10, 10]} />
             <meshStandardMaterial color="#67e8f9" emissive="#22d3ee" emissiveIntensity={2.4} toneMapped={false} />
           </mesh>
-          {/* engine glow */}
+          {/* muzzle flash sprite at the cannon tip */}
+          <sprite ref={s < 0 ? flashL : flashR} position={[s * 0.52, -0.05, -0.95]} visible={false}>
+            <spriteMaterial map={glowTexture()} color="#ffd9a0" transparent opacity={0}
+              depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} fog={false} />
+          </sprite>
+          {/* engine glow + trail */}
           <mesh ref={s < 0 ? glowL : glowR} position={[s * 0.52, -0.05, 0.78]} rotation={[Math.PI / 2, 0, 0]}>
             <cylinderGeometry args={[0.085, 0.045, 0.30, 12]} />
             <meshStandardMaterial color="#7dd3fc" emissive="#38bdf8" emissiveIntensity={3} toneMapped={false} transparent opacity={0.92} />
+          </mesh>
+          <mesh ref={s < 0 ? trailL : trailR} position={[s * 0.52, -0.05, 1.15]} rotation={[-Math.PI / 2, 0, 0]}>
+            <coneGeometry args={[0.075, 0.85, 10, 1, true]} />
+            <meshBasicMaterial color="#38bdf8" transparent opacity={0.32} depthWrite={false}
+              blending={THREE.AdditiveBlending} side={THREE.DoubleSide} toneMapped={false} fog={false} />
           </mesh>
         </group>
       ))}
@@ -427,6 +532,12 @@ const PlayerShip = memo(function PlayerShip({ controlRef, playing, frozen, onFir
       <mesh position={[0, 0.24, 0.78]} rotation={[-0.35, 0, 0]}>
         <boxGeometry args={[0.035, 0.34, 0.42]} />
         {hull}
+      </mesh>
+      {/* shield bubble (charged state) */}
+      <mesh ref={shieldMesh} visible={false}>
+        <icosahedronGeometry args={[1.05, 2]} />
+        <meshBasicMaterial color="#67e8f9" wireframe transparent opacity={0.12}
+          depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} fog={false} />
       </mesh>
       <pointLight color="#67e8f9" intensity={3.2} distance={5} position={[0, 0.3, 0.6]} />
     </group>
@@ -557,12 +668,24 @@ const Enemy = memo(function Enemy({ data, frozen }) {
     y: 0.35 + hash3(4, 2, 8, seed) * 0.9,
     z: 0.15 + hash3(9, 1, 5, seed) * 0.5,
   }), [seed]);
+  const telegraphRef = useRef();
   useFrame((state, dt) => {
     if (!ref.current || data.dead || frozen) return;
     const step = Math.min(dt, 0.05);
-    data.pos.z += t.speed * data.speedMul * step;
-    if (data.type === 'dart') data.pos.x += Math.sin(state.clock.elapsedTime * 3.2 + data.phase) * step * 1.5;
     ref.current.position.set(data.pos.x, data.pos.y, data.pos.z);
+    // Spawn telegraph: contracting warning ring for the first 0.7 s so a
+    // rock never appears without a readable cue at the spawn plane.
+    if (telegraphRef.current) {
+      const age = data.age || 0;
+      const k = age / 0.7;
+      telegraphRef.current.visible = k < 1;
+      if (k < 1) {
+        const sc = t.radius * (2.6 - k * 1.5);
+        telegraphRef.current.scale.set(sc, sc, 1);
+        telegraphRef.current.material.opacity = 0.9 * (1 - k);
+        telegraphRef.current.rotation.z += step * 2.4;
+      }
+    }
     if (rockRef.current) {
       rockRef.current.rotation.x += step * tumble.x;
       rockRef.current.rotation.y += step * tumble.y;
@@ -583,6 +706,11 @@ const Enemy = memo(function Enemy({ data, frozen }) {
           replaces the old torus rings. Colour = class (legend in menu). */}
       <mesh ref={beaconRef} position={[0, t.radius * 0.55, t.radius * 0.55]}
         geometry={BEACON_GEO} material={BEACON_MATERIALS[data.type]} />
+      <mesh ref={telegraphRef}>
+        <ringGeometry args={[0.86, 1, 36]} />
+        <meshBasicMaterial color={t.emissive} transparent opacity={0.9} side={THREE.DoubleSide}
+          depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} fog={false} />
+      </mesh>
       {/* No per-enemy pointLight: a changing light count forces three.js
           to recompile every standard material's shader on spawn/death —
           that was the visible freeze. Beacon emissive carries the class. */}
@@ -602,13 +730,8 @@ const Laser = memo(function Laser({ data, frozen }) {
     const dir = new THREE.Vector3(data.vel.x, data.vel.y, data.vel.z).normalize();
     return new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
   }, [data.vel]);
-  useFrame((_, dt) => {
+  useFrame(() => {
     if (!ref.current || data.dead || frozen) return;
-    const step = Math.min(dt, 0.05);
-    data.prev.x = data.pos.x; data.prev.y = data.pos.y; data.prev.z = data.pos.z;
-    data.pos.x += data.vel.x * step;
-    data.pos.y += data.vel.y * step;
-    data.pos.z += data.vel.z * step;
     ref.current.position.set(data.pos.x, data.pos.y, data.pos.z);
   });
   return (
@@ -617,132 +740,113 @@ const Laser = memo(function Laser({ data, frozen }) {
   );
 });
 
-const EXPLOSION_GEO = (() => {
-  const pos = new Float32Array(42 * 3);
-  const vel = [];
-  for (let i = 0; i < 42; i++) {
-    vel.push(new THREE.Vector3().randomDirection().multiplyScalar(1.6 + Math.random() * 3.4));
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.userData = { vel };
-  return g;
-})();
-
-const Explosion = memo(function Explosion({ data, frozen }) {
-  const ref = useRef();
-  // Clone the template so simultaneous explosions don't share positions;
-  // dispose geometry + material on unmount (previously leaked per kill).
-  const geo = useMemo(() => {
-    const g = EXPLOSION_GEO.clone();
-    g.userData = { vel: EXPLOSION_GEO.userData.vel };
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(42 * 3), 3));
-    return g;
-  }, []);
-  useEffect(() => () => { geo.dispose(); ref.current?.material?.dispose(); }, [geo]);
-  useFrame((_, dt) => {
-    if (!ref.current || frozen) return;
-    data.age += dt;
-    const pos = geo.attributes.position.array;
-    geo.userData.vel.forEach((v, i) => {
-      pos[i * 3] = v.x * data.age;
-      pos[i * 3 + 1] = v.y * data.age;
-      pos[i * 3 + 2] = v.z * data.age;
-    });
-    geo.attributes.position.needsUpdate = true;
-    ref.current.material.opacity = Math.max(0, 0.95 - data.age * 1.7);
-  });
-  return (
-    <points ref={ref} geometry={geo} position={data.pos}>
-      <pointsMaterial size={0.11} color={data.color} transparent opacity={0.95} depthWrite={false} blending={THREE.AdditiveBlending} />
-    </points>
-  );
-});
-
 // ---------------------------------------------------------------------------
-// World simulation: spawning, real collision, breaches. Runs inside Canvas.
+// World simulation: spawning, movement, collision, breaches. Centralised
+// here (not per-component) and stepped at a fixed 120 Hz, so gameplay is
+// identical at 30/60/144 Hz and collision order is deterministic:
+// move everything, then swept-test bullets against rocks.
 // ---------------------------------------------------------------------------
-function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setEntities }) {
+function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setEntities, fxRef }) {
   const spawnTimer = useRef(0);
   const idRef = useRef(1);
+  const acc = useRef(0);
+  const simTime = useRef(0);
 
   useFrame((_, dt) => {
     if (frozen) return;
-    const step = Math.min(dt, 0.05);
-    const { lasers, enemies, explosions } = entities.current;
+    const scale = performance.now() < fxRef.current.hitStopUntil ? 0.14 : 1;
     let changed = false;
 
-    if (playing) {
-      spawnTimer.current -= step;
-      const interval = Math.max(0.42, 1.15 - level * 0.09);
-      if (spawnTimer.current <= 0 && enemies.length < 14) {
-        spawnTimer.current = interval * (0.7 + Math.random() * 0.6);
-        const roll = Math.random();
-        const type = level >= 3 && roll > 0.86 ? 'tank' : level >= 2 && roll > 0.62 ? 'dart' : 'drone';
-        enemies.push({
-          id: idRef.current++, type, hp: ENEMY_TYPES[type].hp, dead: false, flash: 0,
-          phase: Math.random() * Math.PI * 2,
-          seed: Math.random() * 100,
-          speedMul: 1 + (level - 1) * 0.12,
-          pos: { x: (Math.random() - 0.5) * 6.4, y: (Math.random() - 0.5) * 3.4 + 0.3, z: -26 },
-        });
-        changed = true;
-      }
-    }
+    acc.current = advanceFixed(acc.current, dt * scale, (h) => {
+      simTime.current += h;
+      const { lasers, enemies, effects } = entities.current;
 
-    // Collision: swept segment (prev -> pos) vs enemy sphere, so fast
-    // diagonal tracers cannot tunnel through a rock between frames.
-    for (const laser of lasers) {
-      if (laser.dead) continue;
-      if (laser.pos.z < -30) { laser.dead = true; changed = true; continue; }
-      for (const enemy of enemies) {
-        if (enemy.dead) continue;
-        const r = ENEMY_TYPES[enemy.type].radius + 0.16;
-        const a = laser.prev || laser.pos;
-        const abx = laser.pos.x - a.x; const aby = laser.pos.y - a.y; const abz = laser.pos.z - a.z;
-        const apx = enemy.pos.x - a.x; const apy = enemy.pos.y - a.y; const apz = enemy.pos.z - a.z;
-        const len2 = abx * abx + aby * aby + abz * abz;
-        const tt = len2 > 0 ? THREE.MathUtils.clamp((apx * abx + apy * aby + apz * abz) / len2, 0, 1) : 0;
-        const dx = a.x + abx * tt - enemy.pos.x;
-        const dy = a.y + aby * tt - enemy.pos.y;
-        const dz = a.z + abz * tt - enemy.pos.z;
-        if (dx * dx + dy * dy + dz * dz < r * r) {
-          laser.dead = true;
-          if (onHit) onHit();
-          enemy.hp -= 1;
-          enemy.flash = 0.12;
+      if (playing) {
+        spawnTimer.current -= h;
+        const interval = Math.max(0.42, 1.15 - level * 0.09);
+        if (spawnTimer.current <= 0 && enemies.length < 14) {
+          spawnTimer.current = interval * (0.7 + Math.random() * 0.6);
+          const roll = Math.random();
+          const type = level >= 3 && roll > 0.86 ? 'tank' : level >= 2 && roll > 0.62 ? 'dart' : 'drone';
+          enemies.push({
+            id: idRef.current++, type, hp: ENEMY_TYPES[type].hp, dead: false, flash: 0, age: 0,
+            phase: Math.random() * Math.PI * 2,
+            seed: Math.random() * 100,
+            speedMul: 1 + (level - 1) * 0.12,
+            pos: { x: (Math.random() - 0.5) * 6.4, y: (Math.random() - 0.5) * 3.4 + 0.3, z: -26 },
+          });
           changed = true;
-          if (enemy.hp <= 0) {
-            enemy.dead = true;
-            explosions.push({
-              id: idRef.current++, age: 0,
-              pos: [enemy.pos.x, enemy.pos.y, enemy.pos.z],
-              color: ENEMY_TYPES[enemy.type].emissive,
-            });
-            onKill(ENEMY_TYPES[enemy.type].score);
-            sfx.hit();
-          }
-          break;
         }
       }
-    }
 
-    for (const enemy of enemies) {
-      if (!enemy.dead && enemy.pos.z > 4.2) {
-        enemy.dead = true;
-        changed = true;
-        if (playing) { onBreach(); sfx.breach(); }
+      // Move rocks (forward flight: they stream toward the ship).
+      for (const e of enemies) {
+        if (e.dead) continue;
+        e.age += h;
+        e.pos.z += ENEMY_TYPES[e.type].speed * e.speedMul * h;
+        if (e.type === 'dart') e.pos.x += Math.sin(simTime.current * 3.2 + e.phase) * h * 1.5;
       }
-    }
-    for (const ex of explosions) {
-      if (ex.age > 0.65 && !ex.dead) { ex.dead = true; changed = true; }
-    }
+      // Move bullets, remembering the segment for swept collision.
+      for (const l of lasers) {
+        if (l.dead) continue;
+        l.prev.x = l.pos.x; l.prev.y = l.pos.y; l.prev.z = l.pos.z;
+        l.pos.x += l.vel.x * h;
+        l.pos.y += l.vel.y * h;
+        l.pos.z += l.vel.z * h;
+      }
+
+      // Swept segment vs sphere: fast diagonal tracers cannot tunnel
+      // through a rock between steps, at any refresh rate.
+      for (const laser of lasers) {
+        if (laser.dead) continue;
+        if (laser.pos.z < -30) { laser.dead = true; changed = true; continue; }
+        for (const enemy of enemies) {
+          if (enemy.dead) continue;
+          const r = ENEMY_TYPES[enemy.type].radius + 0.16;
+          if (sweptHit(laser.prev, laser.pos, enemy.pos, r)) {
+            laser.dead = true;
+            if (onHit) onHit();
+            enemy.hp -= 1;
+            enemy.flash = 0.12;
+            changed = true;
+            if (enemy.hp <= 0) {
+              enemy.dead = true;
+              effects.push({
+                pos: [enemy.pos.x, enemy.pos.y, enemy.pos.z],
+                color: ENEMY_TYPES[enemy.type].emissive,
+                power: enemy.type === 'tank' ? 1.7 : 1,
+              });
+              // Hit-stop + micro shake: kills land with weight.
+              fxRef.current.hitStopUntil = performance.now() + (enemy.type === 'tank' ? 70 : 38);
+              fxRef.current.shake = Math.max(fxRef.current.shake, enemy.type === 'tank' ? 0.8 : 0.4);
+              onKill(ENEMY_TYPES[enemy.type].score);
+              sfx.hit();
+            }
+            break;
+          }
+        }
+      }
+
+      for (const enemy of enemies) {
+        if (!enemy.dead && enemy.pos.z > 4.2) {
+          enemy.dead = true;
+          changed = true;
+          if (playing) {
+            fxRef.current.hitStopUntil = performance.now() + 80;
+            fxRef.current.shake = 1;
+            onBreach();
+            sfx.breach();
+          }
+        }
+      }
+    });
 
     if (changed) {
+      const cur = entities.current;
       entities.current = {
-        lasers: lasers.filter((l) => !l.dead),
-        enemies: enemies.filter((e) => !e.dead),
-        explosions: explosions.filter((e) => !e.dead),
+        lasers: cur.lasers.filter((l) => !l.dead),
+        enemies: cur.enemies.filter((e) => !e.dead),
+        effects: cur.effects,
       };
       setEntities({ ...entities.current });
     }
@@ -750,14 +854,14 @@ function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setE
   return null;
 }
 
-export default function GameScene({ controlRef, playing, level, onKill, onBreach, onShoot, onHit, frozen, resetKey }) {
+export default function GameScene({ controlRef, playing, level, onKill, onBreach, onShoot, onHit, frozen, resetKey, hudRef, fxRef }) {
   // Entities live here, not in App: firing used to re-render the whole
   // HUD/App tree 8x/sec. Now only the scene re-renders, and memoised
   // Enemy/Laser/Ship/BlackHole children skip unless their props change.
-  const entities = useRef({ lasers: [], enemies: [], explosions: [] });
+  const entities = useRef({ lasers: [], enemies: [], effects: [] });
   const [, setEntities] = useState(entities.current);
   useEffect(() => {
-    entities.current = { lasers: [], enemies: [], explosions: [] };
+    entities.current = { lasers: [], enemies: [], effects: [] };
     setEntities(entities.current);
   }, [resetKey]);
   // Pre-warm asteroid pools during the menu so first spawn of each type
@@ -767,6 +871,33 @@ export default function GameScene({ controlRef, playing, level, onKill, onBreach
     if ('requestIdleCallback' in window) { const id = requestIdleCallback(warm); return () => cancelIdleCallback(id); }
     const id = setTimeout(warm, 50); return () => clearTimeout(id);
   }, []);
+
+  // Responsive DPR: cap for perf (1.5 desktop / 1.25 coarse pointers),
+  // recomputed on resize/orientation change. R3F resizes the drawing
+  // buffer to the container; this keeps pixel cost bounded on phones.
+  const computeDpr = useCallback(() => {
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    return Math.min(window.devicePixelRatio || 1, coarse ? 1.25 : 1.5);
+  }, []);
+  const [dpr, setDpr] = useState(() => (typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 1.5)));
+  useEffect(() => {
+    let raf = 0;
+    const onResize = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => setDpr((d) => {
+        const next = computeDpr();
+        return Math.abs(next - d) > 0.01 ? next : d;
+      }));
+    };
+    onResize();
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, [computeDpr]);
 
   const fire = useCallback((pos, aim) => {
     if (onShoot) onShoot();
@@ -789,19 +920,21 @@ export default function GameScene({ controlRef, playing, level, onKill, onBreach
       {/* No key={resetKey}: remounting Canvas tore down the WebGL context
           and recompiled every shader on each start/restart (a freeze).
           Entities reset via effect instead. */}
-      <Canvas frameloop="always" camera={{ position: [0, 0, 5], fov: 65 }} gl={{ antialias: false, powerPreference: 'high-performance' }} dpr={[1, 1.5]}>
+      <Canvas frameloop="always" camera={{ position: [0, 0, 5], fov: 65 }} gl={{ antialias: false, powerPreference: 'high-performance' }} dpr={dpr}>
         <color attach="background" args={['#04060c']} />
         <fog attach="fog" args={['#04060c', 18, 46]} />
         <ambientLight intensity={0.35} />
         <directionalLight position={[6, 8, 6]} intensity={2.2} color="#fff2dd" />
         <pointLight position={[-8, -4, 2]} color="#2b4a7a" intensity={40} distance={40} decay={1.8} />
-        <Stars radius={130} depth={50} count={3800} factor={5} saturation={0.55} fade speed={1.4} />
+        <Nebula fxRef={fxRef} frozen={frozen} />
+        <StarLayers fxRef={fxRef} frozen={frozen} />
         <BlackHole />
-        <World playing={playing} frozen={frozen} onHit={onHit} level={level} onKill={onKill} onBreach={onBreach} entities={entities} setEntities={setEntities} />
+        <CameraRig fxRef={fxRef} frozen={frozen} />
+        <World playing={playing} frozen={frozen} onHit={onHit} level={level} onKill={onKill} onBreach={onBreach} entities={entities} setEntities={setEntities} fxRef={fxRef} />
         {entities.current.lasers.map((l) => <Laser key={l.id} data={l} frozen={frozen} />)}
         {entities.current.enemies.map((e) => <Enemy key={e.id} data={e} frozen={frozen} />)}
-        {entities.current.explosions.map((e) => <Explosion key={e.id} data={e} frozen={frozen} />)}
-        <PlayerShip controlRef={controlRef} playing={playing} frozen={frozen} onFire={fire} entities={entities} />
+        <EffectsPool entities={entities} frozen={frozen} />
+        <PlayerShip controlRef={controlRef} playing={playing} frozen={frozen} onFire={fire} entities={entities} hudRef={hudRef} fxRef={fxRef} />
         <EffectComposer multisampling={0}>
           <Bloom intensity={1.25} luminanceThreshold={0.18} luminanceSmoothing={0.85} mipmapBlur />
           <Vignette eskil={false} offset={0.22} darkness={0.72} />

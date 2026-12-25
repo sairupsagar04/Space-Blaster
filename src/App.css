@@ -261,3 +261,41 @@ html,body{overscroll-behavior:none}
 /* Backdrop blur over a live WebGL canvas forces a full-screen composite
    every frame — a major source of in-game stutter. Solid panels in play. */
 .app.playing .glass{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(11,13,18,.86)}
+
+/* Premium arcade pass 2026-12-25: viewport fit, telemetry, touch controls */
+.app{width:var(--app-w,100vw);height:var(--app-h,100dvh)}
+.telemetry-bars{display:flex;align-items:center;gap:14px;margin-top:10px;justify-content:center}
+.tbar{display:flex;align-items:center;gap:6px;font-family:'Share Tech Mono',monospace;font-size:9px;letter-spacing:.18em;color:var(--faint)}
+.tbar em{font-style:normal}
+.tbar .track{display:block;width:64px;height:5px;background:rgba(244,241,234,.14);overflow:hidden;clip-path:polygon(0 0,100% 0,calc(100% - 4px) 100%,0 100%)}
+.tbar .track i{display:block;height:100%;width:0;background:var(--gold)}
+.tbar.heat .track i{background:linear-gradient(90deg,var(--gold),#f97316)}
+.tbar.heat.overheated .track i{background:var(--danger)}
+.tbar.heat.overheated em{color:var(--danger);animation:dangerPulse .5s ease-in-out infinite}
+.tbar.dash .track i{background:var(--cyan);width:100%}
+.vel{font-family:'Share Tech Mono',monospace;font-size:10px;letter-spacing:.16em;color:var(--cyan);min-width:52px;text-align:left}
+.shield-label{margin-top:10px}
+.meter.shield i{background:#34d399;transition:none}
+.crosshair.overheated{color:rgba(239,68,68,.85)}
+.boost-btn{pointer-events:auto;display:inline-flex;align-items:center;gap:7px;min-height:48px;padding:0 18px;color:var(--ink);font-family:'Share Tech Mono',monospace;font-size:11px;letter-spacing:.18em;cursor:pointer}
+.boost-btn:active{color:var(--cyan);border-color:rgba(103,232,249,.6)}
+.joy-base{position:absolute;z-index:26;width:112px;height:112px;margin:-56px 0 0 -56px;border:1px solid rgba(103,232,249,.4);border-radius:50%;background:rgba(11,13,18,.35);opacity:0;pointer-events:none;transition:opacity .15s}
+.joy-nub{position:absolute;left:50%;top:50%;width:46px;height:46px;border-radius:50%;background:rgba(103,232,249,.28);border:1px solid rgba(103,232,249,.75);transform:translate(-50%,-50%)}
+/* Short landscape phones: compact HUD, no clipped panels, cam feed yields */
+@media (max-height:500px){
+  .hud{padding:calc(8px + var(--safe-t)) calc(12px + var(--safe-r)) calc(8px + var(--safe-b)) calc(12px + var(--safe-l))}
+  .panel{padding:8px 12px}
+  .score{font-size:20px}
+  .hint,.cam{display:none}
+  .card{padding:20px 24px;max-height:calc(var(--app-h,100dvh) - 24px);overflow-y:auto}
+  .card h1{font-size:30px;margin:8px 0}
+  .card p{font-size:13px;line-height:1.55}
+  .legend,.telemetry,.keys,.menu-status{margin-top:12px}
+  .btn{margin-top:16px;padding:12px 26px}
+}
+@media (max-width:560px){
+  .telemetry-bars{gap:8px}
+  .tbar .track{width:44px}
+  .vel{display:none}
+  .boost-btn{padding:0 13px}
+}
