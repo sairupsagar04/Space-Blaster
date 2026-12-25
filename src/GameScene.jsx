@@ -164,6 +164,7 @@ function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
   const quadRef = useRef();
   const matRef = useRef();
   const timeRef = useRef(0);
+  const emberColor = useMemo(() => new THREE.Color(), []);
 
   const { reduced, lowQuality } = useMemo(() => {
     if (typeof window === 'undefined') return { reduced: false, lowQuality: false };
@@ -221,7 +222,6 @@ function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
     const pos = emberGeo.attributes.position.array;
     const col = emberGeo.attributes.color.array;
     const { meta } = emberGeo.userData;
-    const c = new THREE.Color();
     for (let i = 0; i < meta.length; i++) {
       const p = meta[i];
       p.a += p.sp * step;
@@ -244,8 +244,8 @@ function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
       // Doppler: approaching (left) white-gold bright, receding deep orange dim.
       const doppler = 0.5 - cos * 0.5;
       const heat = Math.max(0, 1 - (p.rr / radius - 1.5) / 2.2);
-      c.setHSL(0.075 + heat * 0.045 + doppler * 0.02, 0.98 - doppler * 0.25, 0.30 + heat * 0.30 + doppler * 0.28);
-      col.set([c.r, c.g, c.b], i * 3);
+      emberColor.setHSL(0.075 + heat * 0.045 + doppler * 0.02, 0.98 - doppler * 0.25, 0.30 + heat * 0.30 + doppler * 0.28);
+      col.set([emberColor.r, emberColor.g, emberColor.b], i * 3);
     }
     emberGeo.attributes.position.needsUpdate = true;
     emberGeo.attributes.color.needsUpdate = true;
@@ -295,6 +295,15 @@ function PlayerShip({ controlRef, playing, onFire }) {
     const step = Math.min(dt, 0.05);
     const c = controlRef.current;
     const useHand = c.handActive;
+    // WASD / arrows integrate a virtual stick; any key press takes over
+    // from the mouse until the player moves the mouse again.
+    const kx = (c.keys.has('KeyD') || c.keys.has('ArrowRight') ? 1 : 0) - (c.keys.has('KeyA') || c.keys.has('ArrowLeft') ? 1 : 0);
+    const ky = (c.keys.has('KeyW') || c.keys.has('ArrowUp') ? 1 : 0) - (c.keys.has('KeyS') || c.keys.has('ArrowDown') ? 1 : 0);
+    if (kx || ky) {
+      c.keyX = THREE.MathUtils.clamp(c.keyX + kx * step * 2.4, -1, 1);
+      c.keyY = THREE.MathUtils.clamp(c.keyY + ky * step * 2.4, -1, 1);
+      c.mouseX = c.keyX; c.mouseY = c.keyY;
+    }
     const ix = useHand ? c.handX : c.mouseX;
     const iy = useHand ? c.handY : c.mouseY;
     const firing = playing && (c.handFiring || c.mouseFiring || c.keyFiring);
@@ -399,7 +408,7 @@ function PlayerShip({ controlRef, playing, onFire }) {
 // keys but positions update imperatively at frame rate.
 // ---------------------------------------------------------------------------
 const ENEMY_TYPES = {
-  drone: { hp: 1, speed: 3.4, radius: 0.55, score: 100, color: '#a78bfa', emissive: '#7c3aed' },
+  drone: { hp: 1, speed: 3.4, radius: 0.55, score: 100, color: '#fdba74', emissive: '#ea580c' },
   dart: { hp: 1, speed: 5.6, radius: 0.42, score: 150, color: '#f9a8d4', emissive: '#db2777' },
   tank: { hp: 4, speed: 1.9, radius: 0.95, score: 300, color: '#fca5a5', emissive: '#b91c1c' },
 };
@@ -496,7 +505,7 @@ function Explosion({ data }) {
 // ---------------------------------------------------------------------------
 // World simulation: spawning, real collision, breaches. Runs inside Canvas.
 // ---------------------------------------------------------------------------
-function World({ controlRef, playing, level, onKill, onBreach, entities, setEntities }) {
+function World({ playing, level, onKill, onBreach, onHit, entities, setEntities }) {
   const spawnTimer = useRef(0);
   const idRef = useRef(1);
 
@@ -534,6 +543,7 @@ function World({ controlRef, playing, level, onKill, onBreach, entities, setEnti
         const dz = laser.pos.z - enemy.pos.z;
         if (dx * dx + dy * dy < r * r && Math.abs(dz) < 1.1) {
           laser.dead = true;
+          if (onHit) onHit();
           enemy.hp -= 1;
           enemy.flash = 0.12;
           changed = true;
@@ -575,15 +585,16 @@ function World({ controlRef, playing, level, onKill, onBreach, entities, setEnti
   return null;
 }
 
-export default function GameScene({ controlRef, playing, level, onKill, onBreach, entities, setEntities, resetKey }) {
+export default function GameScene({ controlRef, playing, level, onKill, onBreach, onShoot, onHit, frozen, entities, setEntities, resetKey }) {
   const fire = (pos) => {
+    if (onShoot) onShoot();
     entities.current.lasers.push({ id: Date.now() + Math.random(), dead: false, pos: { x: pos[0], y: pos[1], z: pos[2] } });
     setEntities({ ...entities.current });
   };
 
   return (
     <div style={{ position: 'absolute', inset: 0, zIndex: 10 }}>
-      <Canvas key={resetKey} camera={{ position: [0, 0, 5], fov: 65 }} gl={{ antialias: true }} dpr={[1, 1.75]}>
+      <Canvas key={resetKey} frameloop={frozen ? 'never' : 'always'} camera={{ position: [0, 0, 5], fov: 65 }} gl={{ antialias: true, powerPreference: 'high-performance' }} dpr={[1, 1.75]}>
         <color attach="background" args={['#04060c']} />
         <fog attach="fog" args={['#04060c', 18, 46]} />
         <ambientLight intensity={0.35} />
@@ -591,7 +602,7 @@ export default function GameScene({ controlRef, playing, level, onKill, onBreach
         <pointLight position={[-8, -4, 2]} color="#2b4a7a" intensity={40} distance={40} decay={1.8} />
         <Stars radius={130} depth={50} count={3800} factor={5} saturation={0.55} fade speed={1.4} />
         <BlackHole />
-        <World controlRef={controlRef} playing={playing} level={level} onKill={onKill} onBreach={onBreach} entities={entities} setEntities={setEntities} />
+        <World playing={playing} onHit={onHit} level={level} onKill={onKill} onBreach={onBreach} entities={entities} setEntities={setEntities} />
         {entities.current.lasers.map((l) => <Laser key={l.id} data={l} />)}
         {entities.current.enemies.map((e) => <Enemy key={e.id} data={e} />)}
         {entities.current.explosions.map((e) => <Explosion key={e.id} data={e} />)}

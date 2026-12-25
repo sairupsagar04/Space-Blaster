@@ -1,5 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Michroma&family=Share+Tech+Mono&display=swap');
-
+/* Fonts load from index.html <link> (preconnect) — no render-blocking @import. */
 :root {
   --ink: #f4f1ea;
   --muted: rgba(244, 241, 234, 0.80);
@@ -51,8 +50,8 @@
   display: flex; align-items: center; gap: 7px;
 }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-.dot.on { background: #34d399; box-shadow: 0 0 10px #34d399; animation: pulse 2s infinite; }
-.dot.off { background: #f43f5e; box-shadow: 0 0 10px rgba(244,63,94,.7); }
+.dot.on { background: #34d399; animation: pulse 2s infinite; }
+.dot.off { background: #f43f5e; }
 @keyframes pulse { 50% { opacity: .45; } }
 .label { font-size: 10px; letter-spacing: .24em; color: var(--faint); }
 .score-panel { text-align: center; padding: 12px 34px; }
@@ -62,7 +61,7 @@
 }
 .sub { font-family: 'Share Tech Mono', monospace; font-size: 11px; letter-spacing: .1em; color: var(--muted); margin-top: 3px; }
 .lives { display: flex; gap: 6px; justify-content: flex-end; margin: 6px 0 2px; }
-.life-on { color: var(--cyan); filter: drop-shadow(0 0 6px rgba(103,232,249,.8)); }
+.life-on { color: var(--cyan); }
 .life-off { color: rgba(244,241,234,.18); }
 .hint {
   display: flex; align-items: center; gap: 8px;
@@ -122,9 +121,9 @@
 }
 .legend span { display: inline-flex; align-items: center; gap: 7px; }
 .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; transform: rotate(45deg); }
-.sw.drone { background: #7c3aed; box-shadow: 0 0 8px #7c3aed; }
-.sw.dart { background: #db2777; box-shadow: 0 0 8px #db2777; }
-.sw.tank { background: #b91c1c; box-shadow: 0 0 8px #b91c1c; }
+.sw.drone { background: #ea580c; }
+.sw.dart { background: #db2777; }
+.sw.tank { background: #b91c1c; }
 .btn {
   margin-top: 28px; display: inline-flex; align-items: center; gap: 9px;
   font-family: inherit; font-size: 13px; font-weight: 600;
@@ -167,7 +166,7 @@
 
 /* UI UX Pro Max pass 2026-12-24: HUD/Sci-Fi FUI merged with Gargantua gold */
 .panel{position:relative}
-.panel::before,.card::before{content:"";position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,transparent 0 3px,rgba(103,232,249,.018) 3px 4px)}
+.panel::before,.card::before{content:"";position:absolute;inset:0;pointer-events:none;background:none}
 .panel::after{content:"";position:absolute;top:0;left:0;width:18px;height:2px;background:var(--cyan);opacity:.75}
 .label,.eyebrow{font-family:'Share Tech Mono',monospace}
 .meter{height:4px;margin-top:9px;background:rgba(244,241,234,.14);overflow:hidden}
@@ -214,3 +213,47 @@ html,body{overscroll-behavior:none}
 .btn{transition:transform .18s,background .18s}
 @media (prefers-reduced-transparency: reduce){.glass{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(11,13,18,.94)}}
 @media (max-width:560px){.card h1{font-size:34px}.btn{width:auto}}
+
+/* Design-stack pass 2026-12-25: tokens extracted from incumbent identity
+   (Extract Design System method applied to own UI), Impeccable critique,
+   Taste finish, Vercel guidelines, manual transition patterns. */
+:root{
+  --faint:rgba(244,241,234,.68); /* raised for 4.5:1 on panel bg */
+  --enemy-drone:#ea580c; --enemy-dart:#db2777; --enemy-tank:#b91c1c;
+  --ease-out:cubic-bezier(.22,.61,.21,1);
+  --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
+  --safe-l:env(safe-area-inset-left,0px); --safe-r:env(safe-area-inset-right,0px);
+}
+::selection{background:var(--gold);color:#14110a}
+.hud{padding:calc(22px + var(--safe-t)) calc(22px + var(--safe-r)) calc(22px + var(--safe-b)) calc(22px + var(--safe-l))}
+.app.playing{cursor:none}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.scene-loading{position:absolute;inset:0;display:grid;place-items:center;font-family:'Share Tech Mono',monospace;letter-spacing:.24em;font-size:12px;color:var(--cyan);background:var(--bg)}
+.crosshair{top:0;left:0;will-change:transform;transition:opacity .2s}
+.damage-flash{position:absolute;inset:0;z-index:28;pointer-events:none;background:radial-gradient(ellipse at center,transparent 52%,rgba(239,68,68,.5) 100%);animation:dmg .55s var(--ease-out) forwards}
+@keyframes dmg{from{opacity:1}to{opacity:0}}
+.level-banner{position:absolute;top:18%;left:50%;transform:translateX(-50%);z-index:29;pointer-events:none;font-family:'Michroma',sans-serif;font-size:clamp(26px,4.5vw,44px);letter-spacing:.14em;color:var(--gold);animation:banner 1.8s var(--ease-out) forwards}
+@keyframes banner{0%{opacity:0;transform:translateX(-50%) translateY(14px)}18%{opacity:1;transform:translateX(-50%)}75%{opacity:1}100%{opacity:0}}
+.combo-bar{height:3px;margin-top:8px;background:rgba(244,241,234,.14);overflow:hidden}
+.combo-bar i{display:block;height:100%;background:var(--cyan);transform-origin:left;animation:comboDecay 3.5s linear forwards}
+@keyframes comboDecay{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+.panel.danger{border-color:rgba(239,68,68,.65);animation:dangerPulse 1s ease-in-out infinite}
+@keyframes dangerPulse{50%{border-color:rgba(239,68,68,.25)}}
+.menu-status{display:flex;align-items:center;gap:8px;margin-top:20px;font-size:12.5px;color:var(--muted)}
+.final-stats{display:flex;gap:28px;flex-wrap:wrap;margin-top:22px;font-family:'Share Tech Mono',monospace;font-size:10px;letter-spacing:.2em;color:var(--faint)}
+.final-stats span{display:flex;flex-direction:column;gap:4px}
+.final-stats strong{font-family:'Fira Code',monospace;font-size:22px;letter-spacing:0;color:var(--ink);font-variant-numeric:tabular-nums}
+.sw.drone{background:var(--enemy-drone)} .sw.dart{background:var(--enemy-dart)} .sw.tank{background:var(--enemy-tank)}
+.card{animation:cardIn .55s var(--ease-out)}
+@keyframes cardIn{from{opacity:0;transform:translateY(18px);clip-path:polygon(0 0,100% 0,100% 72%,0 100%)}to{opacity:1;transform:none;clip-path:polygon(0 0,100% 0,100% 100%,0 100%)}}
+.btn{transition:transform .16s var(--ease-out),background .16s}
+@media (prefers-reduced-motion: reduce){
+  .card,.level-banner,.damage-flash,.panel.danger{animation:none}
+  .level-banner{opacity:1}
+  .combo-bar i{animation-duration:3.5s} /* timing information, kept */
+}
+@media (max-width:560px){
+  .hud{padding:calc(12px + var(--safe-t)) calc(12px + var(--safe-r)) calc(12px + var(--safe-b)) calc(12px + var(--safe-l))}
+  .final-stats{gap:18px}
+  .level-banner{top:24%}
+}
