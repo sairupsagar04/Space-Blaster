@@ -257,3 +257,7 @@ html,body{overscroll-behavior:none}
   .final-stats{gap:18px}
   .level-banner{top:24%}
 }
+
+/* Backdrop blur over a live WebGL canvas forces a full-screen composite
+   every frame — a major source of in-game stutter. Solid panels in play. */
+.app.playing .glass{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(11,13,18,.86)}

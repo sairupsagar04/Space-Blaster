@@ -15,8 +15,6 @@ export default function App() {
     keyX: 0, keyY: 0, keys: new Set(),
   });
   const { videoRef, status, detected } = useHandTracking(controlRef);
-  const entities = useRef({ lasers: [], enemies: [], explosions: [] });
-  const [, setEntities] = useState(entities.current);
 
   const [phase, setPhase] = useState('menu'); // menu | playing | paused | gameover
   const [score, setScore] = useState(0);
@@ -41,8 +39,6 @@ export default function App() {
   const levelProgress = (kills % KILLS_PER_LEVEL) / KILLS_PER_LEVEL;
 
   const start = useCallback(() => {
-    entities.current = { lasers: [], enemies: [], explosions: [] };
-    setEntities(entities.current);
     setScore(0); setKills(0); setLives(START_LIVES); setCombo(1);
     statsRef.current = { shots: 0, hits: 0, bestCombo: 1 };
     setBanner(null); setFinalStats(null); setAnnounce('Launch. Hostiles inbound.');
@@ -188,6 +184,8 @@ export default function App() {
     controlRef.current.handFiring = false;
   }, [phase]);
 
+  const countShot = useCallback(() => { statsRef.current.shots += 1; }, []);
+  const countHit = useCallback(() => { statsRef.current.hits += 1; }, []);
   const controlMode = detected ? 'hand' : 'mouse';
   const coarse = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
 
@@ -222,12 +220,10 @@ export default function App() {
         level={level}
         onKill={onKill}
         onBreach={onBreach}
-        entities={entities}
-        setEntities={setEntities}
         resetKey={resetKey}
         frozen={phase === 'paused'}
-        onShoot={() => { statsRef.current.shots += 1; }}
-        onHit={() => { statsRef.current.hits += 1; }}
+        onShoot={countShot}
+        onHit={countHit}
       />
       </Suspense>
 

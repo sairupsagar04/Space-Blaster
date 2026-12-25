@@ -1,9 +1,10 @@
-import React, { useMemo, useRef } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { Stars } from '@react-three/drei';
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { sfx } from './game/audio.js';
+import { rayFromNdc, chooseAimPoint } from './game/aim.js';
 
 // ---------------------------------------------------------------------------
 // Gargantua — analytic shader black hole. A camera-facing quad renders the
@@ -160,11 +161,10 @@ const BH_FRAGMENT = /* glsl */ `
   }
 `;
 
-function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
+const BlackHole = memo(function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
   const quadRef = useRef();
   const matRef = useRef();
   const timeRef = useRef(0);
-  const emberColor = useMemo(() => new THREE.Color(), []);
 
   const { reduced, lowQuality } = useMemo(() => {
     if (typeof window === 'undefined') return { reduced: false, lowQuality: false };
@@ -179,12 +179,12 @@ function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
 
   const uniforms = useMemo(() => ({ uTime: { value: 0 } }), []);
   const fragmentShader = useMemo(
-    () => BH_FRAGMENT.replace('OCTAVES', lowQuality ? '2' : '4'),
+    () => BH_FRAGMENT.replace('OCTAVES', lowQuality ? '2' : '3'),
     [lowQuality],
   );
 
   // Sparse embers for parallax depth; colour updated per-frame for Doppler.
-  const COUNT = lowQuality ? 320 : 800;
+  const COUNT = lowQuality ? 240 : 500;
   const emberGeo = useMemo(() => {
     const pos = new Float32Array(COUNT * 3);
     const col = new Float32Array(COUNT * 3);
@@ -240,12 +240,16 @@ function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
       } else {
         y = sin * p.rr * 0.10 + radius * 0.06 + p.j;
       }
-      pos.set([x, y, z], i * 3);
-      // Doppler: approaching (left) white-gold bright, receding deep orange dim.
+      const o = i * 3;
+      pos[o] = x; pos[o + 1] = y; pos[o + 2] = z;
+      // Doppler: approaching (left) white-gold bright, receding deep orange
+      // dim. Direct RGB writes — no per-ember array/SetHSL allocation.
       const doppler = 0.5 - cos * 0.5;
       const heat = Math.max(0, 1 - (p.rr / radius - 1.5) / 2.2);
-      emberColor.setHSL(0.075 + heat * 0.045 + doppler * 0.02, 0.98 - doppler * 0.25, 0.30 + heat * 0.30 + doppler * 0.28);
-      col.set([emberColor.r, emberColor.g, emberColor.b], i * 3);
+      const bright = 0.35 + heat * 0.45 + doppler * 0.55;
+      col[o] = bright;
+      col[o + 1] = bright * (0.38 + heat * 0.30 + doppler * 0.22);
+      col[o + 2] = bright * (0.10 + doppler * 0.38);
     }
     emberGeo.attributes.position.needsUpdate = true;
     emberGeo.attributes.color.needsUpdate = true;
@@ -276,18 +280,16 @@ function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
       <pointLight color="#ffb066" intensity={260} distance={90} decay={1.8} />
     </group>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Player ship — built from primitives: swept hull, canopy, twin cannons,
 // wing pods, engine glow. Banks and pitches with movement.
 // ---------------------------------------------------------------------------
-// Bullets converge on the crosshair ray at this depth (mid-combat plane),
-// so the tracer crosses the crosshair point instead of flying parallel to
-// it offset by the ship/cannon position.
-const AIM_Z = -16;
-
-function PlayerShip({ controlRef, playing, frozen, onFire }) {
+// Bullets converge on the rock under the crosshair (lead applied), or on
+// the spawn plane when aiming at empty space — see game/aim.js. A fixed
+// convergence plane only lines up at that one depth.
+const PlayerShip = memo(function PlayerShip({ controlRef, playing, frozen, onFire, entities }) {
   const ship = useRef();
   const glowL = useRef();
   const glowR = useRef();
@@ -295,7 +297,6 @@ function PlayerShip({ controlRef, playing, frozen, onFire }) {
   const barrel = useRef(1);
   const prev = useRef({ x: 0, y: 0 });
   const wasPlaying = useRef(false);
-  const aimVec = useMemo(() => new THREE.Vector3(), []);
 
   useFrame((state, dt) => {
     if (!ship.current || frozen) return;
@@ -330,7 +331,7 @@ function PlayerShip({ controlRef, playing, frozen, onFire }) {
 
     const vx = (ship.current.position.x - prev.current.x) / Math.max(step, 0.001);
     const vy = (ship.current.position.y - prev.current.y) / Math.max(step, 0.001);
-    prev.current = { x: ship.current.position.x, y: ship.current.position.y };
+    prev.current.x = ship.current.position.x; prev.current.y = ship.current.position.y;
     ship.current.rotation.z = THREE.MathUtils.lerp(ship.current.rotation.z, THREE.MathUtils.clamp(-vx * 0.16, -0.65, 0.65), 0.12);
     ship.current.rotation.x = THREE.MathUtils.lerp(ship.current.rotation.x, THREE.MathUtils.clamp(vy * 0.07, -0.35, 0.35), 0.12);
     ship.current.rotation.y = THREE.MathUtils.lerp(ship.current.rotation.y, THREE.MathUtils.clamp(-vx * 0.05, -0.3, 0.3), 0.12);
@@ -342,19 +343,26 @@ function PlayerShip({ controlRef, playing, frozen, onFire }) {
     if (firing && state.clock.elapsedTime - lastShot.current > 0.13) {
       lastShot.current = state.clock.elapsedTime;
       barrel.current *= -1;
-      // Aim point = crosshair ray (same NDC the DOM crosshair is drawn at)
-      // intersected with the AIM_Z plane. Bullet velocity points from the
-      // muzzle to that point, so aim and bullets share one line.
-      aimVec.set(THREE.MathUtils.clamp(ix, -1, 1), THREE.MathUtils.clamp(iy, -1, 1), 0.5)
-        .unproject(state.camera);
-      const dir = aimVec.sub(state.camera.position).normalize();
-      const tAim = (AIM_Z - state.camera.position.z) / dir.z;
-      const aim = state.camera.position.clone().addScaledVector(dir, tAim);
-      onFire([
+      // Crosshair ray from the same NDC the DOM crosshair is drawn at,
+      // using the live camera fov/aspect/position. Converge on the rock
+      // under the crosshair (with lead) so the tracer crosses the
+      // crosshair at the rock's depth, not at one fixed plane.
+      const cam = state.camera;
+      const ray = rayFromNdc(
+        THREE.MathUtils.clamp(ix, -1, 1), THREE.MathUtils.clamp(iy, -1, 1),
+        cam.aspect, cam.fov, [cam.position.x, cam.position.y, cam.position.z],
+      );
+      const muzzle = [
         ship.current.position.x + barrel.current * 0.52,
         ship.current.position.y + 0.02,
         ship.current.position.z - 0.9,
-      ], [aim.x, aim.y, aim.z]);
+      ];
+      const rocks = entities.current.enemies.map((e) => ({
+        pos: e.pos, radius: ENEMY_TYPES[e.type].radius,
+        velZ: ENEMY_TYPES[e.type].speed * e.speedMul,
+      }));
+      const { aim } = chooseAimPoint(ray, muzzle, rocks);
+      onFire(muzzle, aim);
       sfx.shoot();
     }
   });
@@ -423,7 +431,7 @@ function PlayerShip({ controlRef, playing, frozen, onFire }) {
       <pointLight color="#67e8f9" intensity={3.2} distance={5} position={[0, 0.3, 0.6]} />
     </group>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Enemies — three classes. State lives in refs; meshes are pooled by React
@@ -513,20 +521,42 @@ function makeAsteroidGeometry(type, seed) {
   return geo;
 }
 
-function Enemy({ data, frozen }) {
+// Pooled asteroid variants + shared materials, built once. Generating a
+// fresh displaced geometry (and fresh materials) on every spawn hitched
+// the frame; sharing also keeps program/shader state stable.
+const ASTEROID_POOL = {};
+const ROCK_MATERIALS = {};
+const BEACON_MATERIALS = {};
+function asteroidVariant(type, seed) {
+  if (!ASTEROID_POOL[type]) {
+    ASTEROID_POOL[type] = [11, 47, 83, 129].map((sd) => makeAsteroidGeometry(type, sd));
+    const t = ENEMY_TYPES[type];
+    ROCK_MATERIALS[type] = new THREE.MeshStandardMaterial({
+      vertexColors: true, flatShading: true, roughness: 0.96, metalness: 0.04,
+      emissive: new THREE.Color(t.emissive), emissiveIntensity: 0.10,
+    });
+    BEACON_MATERIALS[type] = new THREE.MeshStandardMaterial({
+      color: t.emissive, emissive: t.emissive, emissiveIntensity: 2.6, toneMapped: false,
+    });
+  }
+  const pool = ASTEROID_POOL[type];
+  return pool[Math.floor(Math.abs(seed) * 7) % pool.length];
+}
+const BEACON_GEO = new THREE.SphereGeometry(0.055, 10, 8);
+
+const Enemy = memo(function Enemy({ data, frozen }) {
   const ref = useRef();
   const rockRef = useRef();
   const beaconRef = useRef();
   data.ref = ref;
   const t = ENEMY_TYPES[data.type];
   const seed = data.seed ?? 1;
-  const geometry = useMemo(() => makeAsteroidGeometry(data.type, seed), [data.type, seed]);
+  const geometry = asteroidVariant(data.type, seed);
   const tumble = useMemo(() => ({
     x: 0.25 + hash3(1, 7, 3, seed) * 0.7,
     y: 0.35 + hash3(4, 2, 8, seed) * 0.9,
     z: 0.15 + hash3(9, 1, 5, seed) * 0.5,
   }), [seed]);
-  React.useEffect(() => () => geometry.dispose(), [geometry]);
   useFrame((state, dt) => {
     if (!ref.current || data.dead || frozen) return;
     const step = Math.min(dt, 0.05);
@@ -542,34 +572,28 @@ function Enemy({ data, frozen }) {
     if (data.flash > 0) data.flash -= dt;
     ref.current.scale.setScalar(1 + flash * 0.18);
     if (beaconRef.current) {
-      const pulse = 0.65 + 0.35 * Math.sin(state.clock.elapsedTime * 5 + data.phase * 4);
-      beaconRef.current.material.emissiveIntensity = 1.6 + pulse * 1.8;
+      const pulse = 0.8 + 0.45 * Math.sin(state.clock.elapsedTime * 5 + data.phase * 4);
+      beaconRef.current.scale.setScalar(pulse);
     }
   });
   return (
     <group ref={ref} position={[data.pos.x, data.pos.y, data.pos.z]}>
-      <mesh ref={rockRef} geometry={geometry}>
-        <meshStandardMaterial
-          vertexColors
-          flatShading
-          roughness={0.96}
-          metalness={0.04}
-          emissive={t.emissive}
-          emissiveIntensity={0.10}
-        />
-      </mesh>
+      <mesh ref={rockRef} geometry={geometry} material={ROCK_MATERIALS[data.type]} />
       {/* Class beacon: small pulsing mineral light embedded in the rock,
           replaces the old torus rings. Colour = class (legend in menu). */}
-      <mesh ref={beaconRef} position={[0, t.radius * 0.55, t.radius * 0.55]}>
-        <sphereGeometry args={[0.055, 10, 8]} />
-        <meshStandardMaterial color={t.emissive} emissive={t.emissive} emissiveIntensity={2.6} toneMapped={false} />
-      </mesh>
-      <pointLight color={t.emissive} intensity={1.1} distance={2.6} decay={2} />
+      <mesh ref={beaconRef} position={[0, t.radius * 0.55, t.radius * 0.55]}
+        geometry={BEACON_GEO} material={BEACON_MATERIALS[data.type]} />
+      {/* No per-enemy pointLight: a changing light count forces three.js
+          to recompile every standard material's shader on spawn/death —
+          that was the visible freeze. Beacon emissive carries the class. */}
     </group>
   );
-}
+});
 
-function Laser({ data, frozen }) {
+const LASER_GEO = new THREE.CylinderGeometry(0.022, 0.022, 1.35, 6);
+const LASER_MAT = new THREE.MeshBasicMaterial({ color: '#ff4d7e', toneMapped: false });
+
+const Laser = memo(function Laser({ data, frozen }) {
   const ref = useRef();
   data.ref = ref;
   // Cylinder axis is Y; orient it along the velocity so the tracer points
@@ -581,34 +605,41 @@ function Laser({ data, frozen }) {
   useFrame((_, dt) => {
     if (!ref.current || data.dead || frozen) return;
     const step = Math.min(dt, 0.05);
-    data.prev = { ...data.pos };
+    data.prev.x = data.pos.x; data.prev.y = data.pos.y; data.prev.z = data.pos.z;
     data.pos.x += data.vel.x * step;
     data.pos.y += data.vel.y * step;
     data.pos.z += data.vel.z * step;
     ref.current.position.set(data.pos.x, data.pos.y, data.pos.z);
   });
   return (
-    <mesh ref={ref} position={[data.pos.x, data.pos.y, data.pos.z]} quaternion={quaternion}>
-      <cylinderGeometry args={[0.022, 0.022, 1.35, 6]} />
-      <meshBasicMaterial color="#ff4d7e" toneMapped={false} />
-    </mesh>
+    <mesh ref={ref} position={[data.pos.x, data.pos.y, data.pos.z]} quaternion={quaternion}
+      geometry={LASER_GEO} material={LASER_MAT} />
   );
-}
+});
 
-function Explosion({ data, frozen }) {
+const EXPLOSION_GEO = (() => {
+  const pos = new Float32Array(42 * 3);
+  const vel = [];
+  for (let i = 0; i < 42; i++) {
+    vel.push(new THREE.Vector3().randomDirection().multiplyScalar(1.6 + Math.random() * 3.4));
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.userData = { vel };
+  return g;
+})();
+
+const Explosion = memo(function Explosion({ data, frozen }) {
   const ref = useRef();
+  // Clone the template so simultaneous explosions don't share positions;
+  // dispose geometry + material on unmount (previously leaked per kill).
   const geo = useMemo(() => {
-    const pos = new Float32Array(42 * 3);
-    const vel = [];
-    for (let i = 0; i < 42; i++) {
-      const v = new THREE.Vector3().randomDirection().multiplyScalar(1.6 + Math.random() * 3.4);
-      vel.push(v);
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.userData = { vel };
+    const g = EXPLOSION_GEO.clone();
+    g.userData = { vel: EXPLOSION_GEO.userData.vel };
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(42 * 3), 3));
     return g;
   }, []);
+  useEffect(() => () => { geo.dispose(); ref.current?.material?.dispose(); }, [geo]);
   useFrame((_, dt) => {
     if (!ref.current || frozen) return;
     data.age += dt;
@@ -626,7 +657,7 @@ function Explosion({ data, frozen }) {
       <pointsMaterial size={0.11} color={data.color} transparent opacity={0.95} depthWrite={false} blending={THREE.AdditiveBlending} />
     </points>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // World simulation: spawning, real collision, breaches. Runs inside Canvas.
@@ -644,7 +675,7 @@ function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setE
     if (playing) {
       spawnTimer.current -= step;
       const interval = Math.max(0.42, 1.15 - level * 0.09);
-      if (spawnTimer.current <= 0) {
+      if (spawnTimer.current <= 0 && enemies.length < 14) {
         spawnTimer.current = interval * (0.7 + Math.random() * 0.6);
         const roll = Math.random();
         const type = level >= 3 && roll > 0.86 ? 'tank' : level >= 2 && roll > 0.62 ? 'dart' : 'drone';
@@ -719,8 +750,25 @@ function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setE
   return null;
 }
 
-export default function GameScene({ controlRef, playing, level, onKill, onBreach, onShoot, onHit, frozen, entities, setEntities, resetKey }) {
-  const fire = (pos, aim) => {
+export default function GameScene({ controlRef, playing, level, onKill, onBreach, onShoot, onHit, frozen, resetKey }) {
+  // Entities live here, not in App: firing used to re-render the whole
+  // HUD/App tree 8x/sec. Now only the scene re-renders, and memoised
+  // Enemy/Laser/Ship/BlackHole children skip unless their props change.
+  const entities = useRef({ lasers: [], enemies: [], explosions: [] });
+  const [, setEntities] = useState(entities.current);
+  useEffect(() => {
+    entities.current = { lasers: [], enemies: [], explosions: [] };
+    setEntities(entities.current);
+  }, [resetKey]);
+  // Pre-warm asteroid pools during the menu so first spawn of each type
+  // doesn't generate 4 geometries mid-frame.
+  useEffect(() => {
+    const warm = () => { for (const t of Object.keys(ENEMY_TYPES)) asteroidVariant(t, 1); };
+    if ('requestIdleCallback' in window) { const id = requestIdleCallback(warm); return () => cancelIdleCallback(id); }
+    const id = setTimeout(warm, 50); return () => clearTimeout(id);
+  }, []);
+
+  const fire = useCallback((pos, aim) => {
     if (onShoot) onShoot();
     const dir = new THREE.Vector3(aim[0] - pos[0], aim[1] - pos[1], aim[2] - pos[2])
       .normalize().multiplyScalar(38);
@@ -731,14 +779,17 @@ export default function GameScene({ controlRef, playing, level, onKill, onBreach
       vel: { x: dir.x, y: dir.y, z: dir.z },
     });
     setEntities({ ...entities.current });
-  };
+  }, [onShoot]);
 
   return (
     <div style={{ position: 'absolute', inset: 0, zIndex: 10 }}>
       {/* frameloop stays 'always': switching out of 'never' can strand the
           R3F loop so resume renders nothing and shooting appears dead.
           Pause freezes simulation via the frozen prop instead. */}
-      <Canvas key={resetKey} frameloop="always" camera={{ position: [0, 0, 5], fov: 65 }} gl={{ antialias: true, powerPreference: 'high-performance' }} dpr={[1, 1.75]}>
+      {/* No key={resetKey}: remounting Canvas tore down the WebGL context
+          and recompiled every shader on each start/restart (a freeze).
+          Entities reset via effect instead. */}
+      <Canvas frameloop="always" camera={{ position: [0, 0, 5], fov: 65 }} gl={{ antialias: false, powerPreference: 'high-performance' }} dpr={[1, 1.5]}>
         <color attach="background" args={['#04060c']} />
         <fog attach="fog" args={['#04060c', 18, 46]} />
         <ambientLight intensity={0.35} />
@@ -750,8 +801,8 @@ export default function GameScene({ controlRef, playing, level, onKill, onBreach
         {entities.current.lasers.map((l) => <Laser key={l.id} data={l} frozen={frozen} />)}
         {entities.current.enemies.map((e) => <Enemy key={e.id} data={e} frozen={frozen} />)}
         {entities.current.explosions.map((e) => <Explosion key={e.id} data={e} frozen={frozen} />)}
-        <PlayerShip controlRef={controlRef} playing={playing} frozen={frozen} onFire={fire} />
-        <EffectComposer>
+        <PlayerShip controlRef={controlRef} playing={playing} frozen={frozen} onFire={fire} entities={entities} />
+        <EffectComposer multisampling={0}>
           <Bloom intensity={1.25} luminanceThreshold={0.18} luminanceSmoothing={0.85} mipmapBlur />
           <Vignette eskil={false} offset={0.22} darkness={0.72} />
         </EffectComposer>

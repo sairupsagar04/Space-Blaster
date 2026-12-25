@@ -36,7 +36,7 @@ export function useHandTracking(controlRef) {
         });
         hands.setOptions({
           maxNumHands: 1,
-          modelComplexity: 1,
+          modelComplexity: 0,
           minDetectionConfidence: 0.55,
           minTrackingConfidence: 0.55,
         });
@@ -63,12 +63,18 @@ export function useHandTracking(controlRef) {
           controlRef.current.handFiring = controlRef.current.handFiring ? pinch < 0.085 : pinch < 0.06;
           setDetected((d) => (d ? d : true));
         });
+        let lastSend = 0;
         camera = new window.Camera(videoRef.current, {
           onFrame: async () => {
+            // Cap inference at ~30fps; uncapped MediaPipe competed with
+            // the render loop and hitched the game.
+            const now = performance.now();
+            if (now - lastSend < 33) return;
+            lastSend = now;
             if (videoRef.current && hands) await hands.send({ image: videoRef.current });
           },
-          width: 640,
-          height: 480,
+          width: 480,
+          height: 360,
         });
         await camera.start();
         if (!cancelled) setStatus('active');
