@@ -103,8 +103,19 @@ export default function App() {
       controlRef.current.mouseX = (e.clientX / window.innerWidth) * 2 - 1;
       controlRef.current.mouseY = -((e.clientY / window.innerHeight) * 2 - 1);
     };
-    const down = (e) => { if (e.button === 0) controlRef.current.mouseFiring = true; };
+    const down = (e) => {
+      // Only gameplay clicks fire. Clicks on Resume/Launch/pause buttons must
+      // not latch mouseFiring (that left firing state stuck across pause).
+      if (e.button === 0 && phaseRef.current === 'playing' && !e.target.closest('button')) {
+        controlRef.current.mouseFiring = true;
+      }
+    };
     const up = () => { controlRef.current.mouseFiring = false; };
+    const clearFiring = () => {
+      controlRef.current.mouseFiring = false;
+      controlRef.current.keyFiring = false;
+      controlRef.current.handFiring = false;
+    };
     const STEER = ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','KeyA','KeyD','KeyW','KeyS'];
     const key = (downEvent) => (e) => {
       if (STEER.includes(e.code)) {
@@ -121,7 +132,7 @@ export default function App() {
     };
     const kd = key(true);
     const ku = key(false);
-    const autoPause = () => { if (phaseRef.current === 'playing') { setPhase('paused'); setAnnounce('Paused.'); } };
+    const autoPause = () => { clearFiring(); if (phaseRef.current === 'playing') { setPhase('paused'); setAnnounce('Paused.'); } };
     const onVis = () => { if (document.hidden) autoPause(); };
     const noMenu = (e) => e.preventDefault();
     window.addEventListener('blur', autoPause);
@@ -130,6 +141,7 @@ export default function App() {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerdown', down);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
     window.addEventListener('keydown', kd);
     window.addEventListener('keyup', ku);
     return () => {
@@ -139,6 +151,7 @@ export default function App() {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerdown', down);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
       window.removeEventListener('keydown', kd);
       window.removeEventListener('keyup', ku);
     };
@@ -166,6 +179,14 @@ export default function App() {
   const toggleMute = () => {
     setMutedUi((m) => { setMuted(!m); return !m; });
   };
+
+  // Entering/leaving play always starts from a clean trigger: no latched
+  // mouse/space/pinch state can carry across pause, resume or restart.
+  useEffect(() => {
+    controlRef.current.mouseFiring = false;
+    controlRef.current.keyFiring = false;
+    controlRef.current.handFiring = false;
+  }, [phase]);
 
   const controlMode = detected ? 'hand' : 'mouse';
   const coarse = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
@@ -276,11 +297,11 @@ export default function App() {
             {phase === 'menu' && (
               <>
                 <h1 id="card-title" className="menu-title" string="split" string-split="line[center]|char-line[start]">Space <em>Blaster</em></h1>
-                <p>Hostiles are riding the accretion disk toward the station. Steer with your hand — pinch to fire — or fall back to mouse and click. Don't let them through.</p>
+                <p>Asteroids are riding the accretion disk toward the station. Steer with your hand — pinch to fire — or fall back to mouse and click. Don't let them through.</p>
                 <div className="legend">
-                  <span><i className="sw drone" /> Drone · 100</span>
-                  <span><i className="sw dart" /> Dart · 150 · from L2</span>
-                  <span><i className="sw tank" /> Tank · 300 · 4 HP · from L3</span>
+                  <span><i className="sw drone" /> Drone rock · 100</span>
+                  <span><i className="sw dart" /> Dart rock · 150 · from L2</span>
+                  <span><i className="sw tank" /> Tank rock · 300 · 4 HP · from L3</span>
                 </div>
                 <div className="telemetry" aria-hidden="true"><span>SECTOR 07</span><span>ORBIT STABLE</span><span>THREAT RISING</span></div>
                 <div className="menu-status">

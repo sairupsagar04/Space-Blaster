@@ -282,16 +282,27 @@ function BlackHole({ position = [6.8, 2.6, -30], radius = 3.6 }) {
 // Player ship — built from primitives: swept hull, canopy, twin cannons,
 // wing pods, engine glow. Banks and pitches with movement.
 // ---------------------------------------------------------------------------
-function PlayerShip({ controlRef, playing, onFire }) {
+// Bullets converge on the crosshair ray at this depth (mid-combat plane),
+// so the tracer crosses the crosshair point instead of flying parallel to
+// it offset by the ship/cannon position.
+const AIM_Z = -16;
+
+function PlayerShip({ controlRef, playing, frozen, onFire }) {
   const ship = useRef();
   const glowL = useRef();
   const glowR = useRef();
   const lastShot = useRef(0);
   const barrel = useRef(1);
   const prev = useRef({ x: 0, y: 0 });
+  const wasPlaying = useRef(false);
+  const aimVec = useMemo(() => new THREE.Vector3(), []);
 
   useFrame((state, dt) => {
-    if (!ship.current) return;
+    if (!ship.current || frozen) return;
+    // Fresh trigger on resume/restart: first shot is immediate, never
+    // blocked by a lastShot timestamp from before the pause.
+    if (playing && !wasPlaying.current) lastShot.current = -Infinity;
+    wasPlaying.current = playing;
     const step = Math.min(dt, 0.05);
     const c = controlRef.current;
     const useHand = c.handActive;
@@ -307,8 +318,11 @@ function PlayerShip({ controlRef, playing, onFire }) {
     const ix = useHand ? c.handX : c.mouseX;
     const iy = useHand ? c.handY : c.mouseY;
     const firing = playing && (c.handFiring || c.mouseFiring || c.keyFiring);
-    const tx = THREE.MathUtils.clamp(ix, -1, 1) * 3.1;
-    const ty = THREE.MathUtils.clamp(iy, -1, 1) * 1.9 - 0.55;
+    // Ship stays inside the visible frustum at its depth (camera z=5,
+    // ship z=2.9, fov 65): half-height there is ~1.34 world units.
+    const aspect = state.viewport.aspect || 1.78;
+    const tx = THREE.MathUtils.clamp(ix, -1, 1) * Math.min(2.6, 1.34 * aspect * 0.72);
+    const ty = THREE.MathUtils.clamp(iy, -1, 1) * 0.95 - 0.55;
     const k = 1 - Math.pow(0.0001, step); // frame-rate independent smoothing
     ship.current.position.x += (tx - ship.current.position.x) * k;
     ship.current.position.y += (ty - ship.current.position.y) * k;
@@ -328,11 +342,19 @@ function PlayerShip({ controlRef, playing, onFire }) {
     if (firing && state.clock.elapsedTime - lastShot.current > 0.13) {
       lastShot.current = state.clock.elapsedTime;
       barrel.current *= -1;
+      // Aim point = crosshair ray (same NDC the DOM crosshair is drawn at)
+      // intersected with the AIM_Z plane. Bullet velocity points from the
+      // muzzle to that point, so aim and bullets share one line.
+      aimVec.set(THREE.MathUtils.clamp(ix, -1, 1), THREE.MathUtils.clamp(iy, -1, 1), 0.5)
+        .unproject(state.camera);
+      const dir = aimVec.sub(state.camera.position).normalize();
+      const tAim = (AIM_Z - state.camera.position.z) / dir.z;
+      const aim = state.camera.position.clone().addScaledVector(dir, tAim);
       onFire([
         ship.current.position.x + barrel.current * 0.52,
         ship.current.position.y + 0.02,
         ship.current.position.z - 0.9,
-      ]);
+      ], [aim.x, aim.y, aim.z]);
       sfx.shoot();
     }
   });
@@ -408,68 +430,172 @@ function PlayerShip({ controlRef, playing, onFire }) {
 // keys but positions update imperatively at frame rate.
 // ---------------------------------------------------------------------------
 const ENEMY_TYPES = {
-  drone: { hp: 1, speed: 3.4, radius: 0.55, score: 100, color: '#fdba74', emissive: '#ea580c' },
-  dart: { hp: 1, speed: 5.6, radius: 0.42, score: 150, color: '#f9a8d4', emissive: '#db2777' },
-  tank: { hp: 4, speed: 1.9, radius: 0.95, score: 300, color: '#fca5a5', emissive: '#b91c1c' },
+  // Rock tints keep classes readable; beacon colour is the class signal.
+  drone: { hp: 1, speed: 3.4, radius: 0.55, score: 100, rock: '#8a6a52', rockDark: '#4a382a', emissive: '#ea580c' },
+  dart: { hp: 1, speed: 5.6, radius: 0.42, score: 150, rock: '#9a6a63', rockDark: '#54383a', emissive: '#db2777' },
+  tank: { hp: 4, speed: 1.9, radius: 0.95, score: 300, rock: '#7d5a4e', rockDark: '#3e2a26', emissive: '#b91c1c' },
 };
 
-function Enemy({ data }) {
+// Seeded 3D value noise -> fbm, for asteroid surface displacement.
+function hash3(x, y, z, seed) {
+  let h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7 + seed * 19.19) * 43758.5453;
+  return h - Math.floor(h);
+}
+function noise3(x, y, z, seed) {
+  const xi = Math.floor(x); const yi = Math.floor(y); const zi = Math.floor(z);
+  const xf = x - xi; const yf = y - yi; const zf = z - zi;
+  const u = xf * xf * (3 - 2 * xf); const v = yf * yf * (3 - 2 * yf); const w = zf * zf * (3 - 2 * zf);
+  const l = (a, b, t) => a + (b - a) * t;
+  return l(
+    l(l(hash3(xi, yi, zi, seed), hash3(xi + 1, yi, zi, seed), u),
+      l(hash3(xi, yi + 1, zi, seed), hash3(xi + 1, yi + 1, zi, seed), u), v),
+    l(l(hash3(xi, yi, zi + 1, seed), hash3(xi + 1, yi, zi + 1, seed), u),
+      l(hash3(xi, yi + 1, zi + 1, seed), hash3(xi + 1, yi + 1, zi + 1, seed), u), v),
+    w,
+  );
+}
+function fbm3(x, y, z, seed) {
+  return 0.55 * noise3(x, y, z, seed)
+    + 0.28 * noise3(x * 2.3, y * 2.3, z * 2.3, seed + 7)
+    + 0.17 * noise3(x * 5.1, y * 5.1, z * 5.1, seed + 13);
+}
+
+// Irregular asteroid: displaced icosphere, fbm lumps + crater bowls with
+// raised rims, per-vertex rock colour (dark in craters/crevices, dusty on
+// highs). Flat shading gives the faceted regolith look under rim light.
+function makeAsteroidGeometry(type, seed) {
+  const t = ENEMY_TYPES[type];
+  const baseR = type === 'tank' ? 0.82 : type === 'dart' ? 0.40 : 0.50;
+  const geo = new THREE.IcosahedronGeometry(baseR, type === 'tank' ? 3 : 2);
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const rock = new THREE.Color(t.rock);
+  const dark = new THREE.Color(t.rockDark);
+  const dust = new THREE.Color('#c8b096');
+  const col = new THREE.Color();
+  // Crater centres (seeded directions) with angular width + depth.
+  const craters = [];
+  for (let i = 0; i < 6; i++) {
+    const a = hash3(i, 3, 9, seed) * Math.PI * 2;
+    const b = Math.acos(2 * hash3(i, 5, 1, seed) - 1);
+    craters.push({
+      dir: new THREE.Vector3(Math.sin(b) * Math.cos(a), Math.cos(b), Math.sin(b) * Math.sin(a)),
+      width: 0.28 + hash3(i, 8, 2, seed) * 0.30,
+      depth: 0.10 + hash3(i, 4, 6, seed) * 0.12,
+    });
+  }
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).normalize();
+    let disp = (fbm3(v.x * 1.9 + seed, v.y * 1.9, v.z * 1.9, seed) - 0.5) * 0.52
+      + (fbm3(v.x * 5.5, v.y * 5.5 + seed, v.z * 5.5, seed + 3) - 0.5) * 0.16;
+    let craterShade = 0;
+    for (const c of craters) {
+      const ang = Math.acos(THREE.MathUtils.clamp(v.dot(c.dir), -1, 1));
+      const bowl = Math.exp(-Math.pow(ang / c.width, 2));
+      const rim = Math.exp(-Math.pow((ang - c.width * 1.15) / (c.width * 0.38), 2));
+      disp += -c.depth * bowl + c.depth * 0.45 * rim;
+      craterShade = Math.max(craterShade, bowl);
+    }
+    const r = baseR * (1 + disp);
+    // Slight non-spherical squash, seeded per rock.
+    const squashY = 0.82 + hash3(1, 1, 1, seed) * 0.25;
+    const stretchZ = type === 'dart' ? 1.55 : 1.0 + hash3(2, 2, 2, seed) * 0.3;
+    pos.setXYZ(i, v.x * r, v.y * r * squashY, v.z * r * stretchZ);
+    const grain = fbm3(v.x * 7 + seed, v.y * 7, v.z * 7, seed + 21);
+    col.copy(dark).lerp(rock, THREE.MathUtils.clamp(0.35 + disp * 1.5 + grain * 0.45, 0, 1));
+    col.lerp(dust, Math.max(0, disp - 0.08) * 0.9);
+    col.multiplyScalar(1 - craterShade * 0.45);
+    colors.set([col.r, col.g, col.b], i * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function Enemy({ data, frozen }) {
   const ref = useRef();
+  const rockRef = useRef();
+  const beaconRef = useRef();
   data.ref = ref;
   const t = ENEMY_TYPES[data.type];
+  const seed = data.seed ?? 1;
+  const geometry = useMemo(() => makeAsteroidGeometry(data.type, seed), [data.type, seed]);
+  const tumble = useMemo(() => ({
+    x: 0.25 + hash3(1, 7, 3, seed) * 0.7,
+    y: 0.35 + hash3(4, 2, 8, seed) * 0.9,
+    z: 0.15 + hash3(9, 1, 5, seed) * 0.5,
+  }), [seed]);
+  React.useEffect(() => () => geometry.dispose(), [geometry]);
   useFrame((state, dt) => {
-    if (!ref.current || data.dead) return;
+    if (!ref.current || data.dead || frozen) return;
     const step = Math.min(dt, 0.05);
     data.pos.z += t.speed * data.speedMul * step;
     if (data.type === 'dart') data.pos.x += Math.sin(state.clock.elapsedTime * 3.2 + data.phase) * step * 1.5;
     ref.current.position.set(data.pos.x, data.pos.y, data.pos.z);
-    ref.current.rotation.y += dt * (data.type === 'tank' ? 0.5 : 1.6);
-    ref.current.rotation.x += dt * 0.6;
+    if (rockRef.current) {
+      rockRef.current.rotation.x += step * tumble.x;
+      rockRef.current.rotation.y += step * tumble.y;
+      rockRef.current.rotation.z += step * tumble.z;
+    }
     const flash = data.flash > 0 ? 1 : 0;
     if (data.flash > 0) data.flash -= dt;
     ref.current.scale.setScalar(1 + flash * 0.18);
+    if (beaconRef.current) {
+      const pulse = 0.65 + 0.35 * Math.sin(state.clock.elapsedTime * 5 + data.phase * 4);
+      beaconRef.current.material.emissiveIntensity = 1.6 + pulse * 1.8;
+    }
   });
   return (
     <group ref={ref} position={[data.pos.x, data.pos.y, data.pos.z]}>
-      <mesh>
-        {data.type === 'tank'
-          ? <icosahedronGeometry args={[0.62, 0]} />
-          : data.type === 'dart'
-            ? <coneGeometry args={[0.34, 1.0, 5]} />
-            : <octahedronGeometry args={[0.42]} />}
-        <meshStandardMaterial color={t.color} emissive={t.emissive} emissiveIntensity={1.9} metalness={0.5} roughness={0.3} toneMapped={false} />
+      <mesh ref={rockRef} geometry={geometry}>
+        <meshStandardMaterial
+          vertexColors
+          flatShading
+          roughness={0.96}
+          metalness={0.04}
+          emissive={t.emissive}
+          emissiveIntensity={0.10}
+        />
       </mesh>
-      <mesh rotation={[Math.PI / 3, 0, 0]}>
-        <torusGeometry args={[t.radius, 0.035, 8, 36]} />
-        <meshStandardMaterial color="#f43f5e" emissive="#f43f5e" emissiveIntensity={2.6} toneMapped={false} />
+      {/* Class beacon: small pulsing mineral light embedded in the rock,
+          replaces the old torus rings. Colour = class (legend in menu). */}
+      <mesh ref={beaconRef} position={[0, t.radius * 0.55, t.radius * 0.55]}>
+        <sphereGeometry args={[0.055, 10, 8]} />
+        <meshStandardMaterial color={t.emissive} emissive={t.emissive} emissiveIntensity={2.6} toneMapped={false} />
       </mesh>
-      {data.type === 'tank' && (
-        <mesh rotation={[-Math.PI / 3, 0, 0]}>
-          <torusGeometry args={[t.radius * 1.18, 0.03, 8, 36]} />
-          <meshStandardMaterial color="#fbbf24" emissive="#d97706" emissiveIntensity={2.2} toneMapped={false} />
-        </mesh>
-      )}
+      <pointLight color={t.emissive} intensity={1.1} distance={2.6} decay={2} />
     </group>
   );
 }
 
-function Laser({ data }) {
+function Laser({ data, frozen }) {
   const ref = useRef();
   data.ref = ref;
+  // Cylinder axis is Y; orient it along the velocity so the tracer points
+  // exactly where it travels (toward the crosshair aim point).
+  const quaternion = useMemo(() => {
+    const dir = new THREE.Vector3(data.vel.x, data.vel.y, data.vel.z).normalize();
+    return new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  }, [data.vel]);
   useFrame((_, dt) => {
-    if (!ref.current || data.dead) return;
-    data.pos.z -= 34 * Math.min(dt, 0.05);
+    if (!ref.current || data.dead || frozen) return;
+    const step = Math.min(dt, 0.05);
+    data.prev = { ...data.pos };
+    data.pos.x += data.vel.x * step;
+    data.pos.y += data.vel.y * step;
+    data.pos.z += data.vel.z * step;
     ref.current.position.set(data.pos.x, data.pos.y, data.pos.z);
   });
   return (
-    <mesh ref={ref} position={[data.pos.x, data.pos.y, data.pos.z]} rotation={[Math.PI / 2, 0, 0]}>
+    <mesh ref={ref} position={[data.pos.x, data.pos.y, data.pos.z]} quaternion={quaternion}>
       <cylinderGeometry args={[0.022, 0.022, 1.35, 6]} />
       <meshBasicMaterial color="#ff4d7e" toneMapped={false} />
     </mesh>
   );
 }
 
-function Explosion({ data }) {
+function Explosion({ data, frozen }) {
   const ref = useRef();
   const geo = useMemo(() => {
     const pos = new Float32Array(42 * 3);
@@ -484,7 +610,7 @@ function Explosion({ data }) {
     return g;
   }, []);
   useFrame((_, dt) => {
-    if (!ref.current) return;
+    if (!ref.current || frozen) return;
     data.age += dt;
     const pos = geo.attributes.position.array;
     geo.userData.vel.forEach((v, i) => {
@@ -505,11 +631,12 @@ function Explosion({ data }) {
 // ---------------------------------------------------------------------------
 // World simulation: spawning, real collision, breaches. Runs inside Canvas.
 // ---------------------------------------------------------------------------
-function World({ playing, level, onKill, onBreach, onHit, entities, setEntities }) {
+function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setEntities }) {
   const spawnTimer = useRef(0);
   const idRef = useRef(1);
 
   useFrame((_, dt) => {
+    if (frozen) return;
     const step = Math.min(dt, 0.05);
     const { lasers, enemies, explosions } = entities.current;
     let changed = false;
@@ -524,6 +651,7 @@ function World({ playing, level, onKill, onBreach, onHit, entities, setEntities 
         enemies.push({
           id: idRef.current++, type, hp: ENEMY_TYPES[type].hp, dead: false, flash: 0,
           phase: Math.random() * Math.PI * 2,
+          seed: Math.random() * 100,
           speedMul: 1 + (level - 1) * 0.12,
           pos: { x: (Math.random() - 0.5) * 6.4, y: (Math.random() - 0.5) * 3.4 + 0.3, z: -26 },
         });
@@ -531,17 +659,23 @@ function World({ playing, level, onKill, onBreach, onHit, entities, setEntities 
       }
     }
 
-    // Collision: real 3D distance between laser head and enemy centre.
+    // Collision: swept segment (prev -> pos) vs enemy sphere, so fast
+    // diagonal tracers cannot tunnel through a rock between frames.
     for (const laser of lasers) {
       if (laser.dead) continue;
       if (laser.pos.z < -30) { laser.dead = true; changed = true; continue; }
       for (const enemy of enemies) {
         if (enemy.dead) continue;
         const r = ENEMY_TYPES[enemy.type].radius + 0.16;
-        const dx = laser.pos.x - enemy.pos.x;
-        const dy = laser.pos.y - enemy.pos.y;
-        const dz = laser.pos.z - enemy.pos.z;
-        if (dx * dx + dy * dy < r * r && Math.abs(dz) < 1.1) {
+        const a = laser.prev || laser.pos;
+        const abx = laser.pos.x - a.x; const aby = laser.pos.y - a.y; const abz = laser.pos.z - a.z;
+        const apx = enemy.pos.x - a.x; const apy = enemy.pos.y - a.y; const apz = enemy.pos.z - a.z;
+        const len2 = abx * abx + aby * aby + abz * abz;
+        const tt = len2 > 0 ? THREE.MathUtils.clamp((apx * abx + apy * aby + apz * abz) / len2, 0, 1) : 0;
+        const dx = a.x + abx * tt - enemy.pos.x;
+        const dy = a.y + aby * tt - enemy.pos.y;
+        const dz = a.z + abz * tt - enemy.pos.z;
+        if (dx * dx + dy * dy + dz * dz < r * r) {
           laser.dead = true;
           if (onHit) onHit();
           enemy.hp -= 1;
@@ -586,27 +720,37 @@ function World({ playing, level, onKill, onBreach, onHit, entities, setEntities 
 }
 
 export default function GameScene({ controlRef, playing, level, onKill, onBreach, onShoot, onHit, frozen, entities, setEntities, resetKey }) {
-  const fire = (pos) => {
+  const fire = (pos, aim) => {
     if (onShoot) onShoot();
-    entities.current.lasers.push({ id: Date.now() + Math.random(), dead: false, pos: { x: pos[0], y: pos[1], z: pos[2] } });
+    const dir = new THREE.Vector3(aim[0] - pos[0], aim[1] - pos[1], aim[2] - pos[2])
+      .normalize().multiplyScalar(38);
+    entities.current.lasers.push({
+      id: Date.now() + Math.random(), dead: false,
+      pos: { x: pos[0], y: pos[1], z: pos[2] },
+      prev: { x: pos[0], y: pos[1], z: pos[2] },
+      vel: { x: dir.x, y: dir.y, z: dir.z },
+    });
     setEntities({ ...entities.current });
   };
 
   return (
     <div style={{ position: 'absolute', inset: 0, zIndex: 10 }}>
-      <Canvas key={resetKey} frameloop={frozen ? 'never' : 'always'} camera={{ position: [0, 0, 5], fov: 65 }} gl={{ antialias: true, powerPreference: 'high-performance' }} dpr={[1, 1.75]}>
+      {/* frameloop stays 'always': switching out of 'never' can strand the
+          R3F loop so resume renders nothing and shooting appears dead.
+          Pause freezes simulation via the frozen prop instead. */}
+      <Canvas key={resetKey} frameloop="always" camera={{ position: [0, 0, 5], fov: 65 }} gl={{ antialias: true, powerPreference: 'high-performance' }} dpr={[1, 1.75]}>
         <color attach="background" args={['#04060c']} />
         <fog attach="fog" args={['#04060c', 18, 46]} />
         <ambientLight intensity={0.35} />
-        <directionalLight position={[6, 8, 6]} intensity={1.6} color="#fff2dd" />
+        <directionalLight position={[6, 8, 6]} intensity={2.2} color="#fff2dd" />
         <pointLight position={[-8, -4, 2]} color="#2b4a7a" intensity={40} distance={40} decay={1.8} />
         <Stars radius={130} depth={50} count={3800} factor={5} saturation={0.55} fade speed={1.4} />
         <BlackHole />
-        <World playing={playing} onHit={onHit} level={level} onKill={onKill} onBreach={onBreach} entities={entities} setEntities={setEntities} />
-        {entities.current.lasers.map((l) => <Laser key={l.id} data={l} />)}
-        {entities.current.enemies.map((e) => <Enemy key={e.id} data={e} />)}
-        {entities.current.explosions.map((e) => <Explosion key={e.id} data={e} />)}
-        <PlayerShip controlRef={controlRef} playing={playing} onFire={fire} />
+        <World playing={playing} frozen={frozen} onHit={onHit} level={level} onKill={onKill} onBreach={onBreach} entities={entities} setEntities={setEntities} />
+        {entities.current.lasers.map((l) => <Laser key={l.id} data={l} frozen={frozen} />)}
+        {entities.current.enemies.map((e) => <Enemy key={e.id} data={e} frozen={frozen} />)}
+        {entities.current.explosions.map((e) => <Explosion key={e.id} data={e} frozen={frozen} />)}
+        <PlayerShip controlRef={controlRef} playing={playing} frozen={frozen} onFire={fire} />
         <EffectComposer>
           <Bloom intensity={1.25} luminanceThreshold={0.18} luminanceSmoothing={0.85} mipmapBlur />
           <Vignette eskil={false} offset={0.22} darkness={0.72} />
