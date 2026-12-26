@@ -88,7 +88,18 @@ function noise({ dur = 0.3, vol = 0.12, delay = 0, lowpass = 1200 }) {
 
 export const sfx = {
   shoot() { tone({ freq: 880, end: 220, type: 'sawtooth', dur: 0.09, vol: 0.032 }); },
-  hit() { noise({ dur: 0.22, vol: 0.10, lowpass: 1800 }); tone({ freq: 220, end: 55, type: 'triangle', dur: 0.2, vol: 0.08 }); },
+  // Combo pitch escalation: +1 semitone per combo step (see sim.comboPitch),
+  // tank kills (power > 1) land deeper and louder. A bright sparkle joins
+  // from x4 so a hot streak sounds different, not just higher.
+  hit(combo = 1, power = 1) {
+    const steps = Math.min(Math.max(combo, 1), 8) - 1;
+    const pitch = Math.pow(2, steps / 12);
+    noise({ dur: 0.22 * power, vol: Math.min(0.16, 0.10 * power), lowpass: 1800 * pitch });
+    tone({ freq: (220 * pitch) / power, end: (55 * pitch) / power, type: 'triangle', dur: 0.2 * power, vol: 0.08 });
+    if (combo >= 4) tone({ freq: 1320 * pitch, type: 'sine', dur: 0.12, vol: 0.035, delay: 0.03 });
+  },
+  // Graze tick: short, high, quiet — a shave, not a kill.
+  graze() { tone({ freq: 1980, end: 1560, type: 'sine', dur: 0.06, vol: 0.03 }); },
   breach() { tone({ freq: 160, end: 60, type: 'sawtooth', dur: 0.4, vol: 0.12 }); noise({ dur: 0.4, vol: 0.08, lowpass: 700 }); },
   dash() { noise({ dur: 0.34, vol: 0.09, lowpass: 2600 }); tone({ freq: 240, end: 720, type: 'sine', dur: 0.3, vol: 0.05 }); },
   shield() { tone({ freq: 660, end: 990, type: 'sine', dur: 0.22, vol: 0.07 }); tone({ freq: 1320, type: 'sine', dur: 0.18, vol: 0.04, delay: 0.06 }); },

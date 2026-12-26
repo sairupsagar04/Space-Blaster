@@ -4,7 +4,7 @@ import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { sfx } from './game/audio.js';
 import { rayFromNdc, chooseAimPoint } from './game/aim.js';
-import { advanceFixed, stepHeat, addShotHeat, stepDash, triggerDash, dashCharge, stepShip, sweptHit, DASH_SPEED } from './game/sim.js';
+import { advanceFixed, stepHeat, addShotHeat, stepDash, triggerDash, dashCharge, stepShip, sweptDistance, isGraze, GRAZE_POINTS, effectiveDifficulty, spawnInterval, speedMultiplier, pickEnemyType, DASH_SPEED } from './game/sim.js';
 import { StarLayers, Nebula, CameraRig, EffectsPool } from './scene/Environment.jsx';
 import { glowTexture } from './game/glowTexture.js';
 
@@ -746,7 +746,7 @@ const Laser = memo(function Laser({ data, frozen }) {
 // identical at 30/60/144 Hz and collision order is deterministic:
 // move everything, then swept-test bullets against rocks.
 // ---------------------------------------------------------------------------
-function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setEntities, fxRef }) {
+function World({ playing, frozen, level, levelProgress, onKill, onBreach, onHit, onGraze, entities, setEntities, fxRef, hudRef }) {
   const spawnTimer = useRef(0);
   const idRef = useRef(1);
   const acc = useRef(0);
@@ -763,16 +763,19 @@ function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setE
 
       if (playing) {
         spawnTimer.current -= h;
-        const interval = Math.max(0.42, 1.15 - level * 0.09);
+        // Continuous difficulty: interval, speed and class mix all ramp
+        // within the wave (levelProgress), so wave boundaries are
+        // milestones, not cliffs. See sim.js effectiveDifficulty.
+        const eff = effectiveDifficulty(level, levelProgress);
+        const interval = spawnInterval(eff);
         if (spawnTimer.current <= 0 && enemies.length < 14) {
           spawnTimer.current = interval * (0.7 + Math.random() * 0.6);
-          const roll = Math.random();
-          const type = level >= 3 && roll > 0.86 ? 'tank' : level >= 2 && roll > 0.62 ? 'dart' : 'drone';
+          const type = pickEnemyType(Math.random(), eff);
           enemies.push({
             id: idRef.current++, type, hp: ENEMY_TYPES[type].hp, dead: false, flash: 0, age: 0,
             phase: Math.random() * Math.PI * 2,
             seed: Math.random() * 100,
-            speedMul: 1 + (level - 1) * 0.12,
+            speedMul: speedMultiplier(eff),
             pos: { x: (Math.random() - 0.5) * 6.4, y: (Math.random() - 0.5) * 3.4 + 0.3, z: -26 },
           });
           changed = true;
@@ -800,12 +803,16 @@ function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setE
       for (const laser of lasers) {
         if (laser.dead) continue;
         if (laser.pos.z < -30) { laser.dead = true; changed = true; continue; }
+        let grazeCandidate = null;
         for (const enemy of enemies) {
           if (enemy.dead) continue;
           const r = ENEMY_TYPES[enemy.type].radius + 0.16;
-          if (sweptHit(laser.prev, laser.pos, enemy.pos, r)) {
+          const dist = sweptDistance(laser.prev, laser.pos, enemy.pos);
+          if (dist < r) {
             laser.dead = true;
+            grazeCandidate = null;
             if (onHit) onHit();
+            if (hudRef) hudRef.current.hitAt = performance.now(); // reticle hitmarker
             enemy.hp -= 1;
             enemy.flash = 0.12;
             changed = true;
@@ -816,14 +823,37 @@ function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setE
                 color: ENEMY_TYPES[enemy.type].emissive,
                 power: enemy.type === 'tank' ? 1.7 : 1,
               });
-              // Hit-stop + micro shake: kills land with weight.
+              // Hit-stop + micro shake: kills land with weight. Kill
+              // sound plays in App, which owns the combo pitch.
               fxRef.current.hitStopUntil = performance.now() + (enemy.type === 'tank' ? 70 : 38);
               fxRef.current.shake = Math.max(fxRef.current.shake, enemy.type === 'tank' ? 0.8 : 0.4);
-              onKill(ENEMY_TYPES[enemy.type].score);
-              sfx.hit();
+              onKill(ENEMY_TYPES[enemy.type].score, enemy.type);
             }
             break;
           }
+          // Near-miss: remember the tightest shave this step; awarded
+          // below only if the tracer hits nothing, once per tracer. The
+          // past-plane check (segment start already beyond the rock along
+          // travel direction) stops a head-on tracer collecting a graze
+          // in the step before it actually hits.
+          const pastPlane = (laser.prev.x - enemy.pos.x) * laser.vel.x
+            + (laser.prev.y - enemy.pos.y) * laser.vel.y
+            + (laser.prev.z - enemy.pos.z) * laser.vel.z > 0;
+          if (!laser.grazed && pastPlane && isGraze(dist, r) && (!grazeCandidate || dist < grazeCandidate.dist)) {
+            grazeCandidate = { enemy, dist };
+          }
+        }
+        if (!laser.dead && grazeCandidate) {
+          laser.grazed = true;
+          const { enemy } = grazeCandidate;
+          effects.push({
+            pos: [enemy.pos.x, enemy.pos.y, enemy.pos.z],
+            color: '#67e8f9',
+            power: 0.35, // small cyan spark burst, not a kill explosion
+          });
+          if (hudRef) hudRef.current.grazeAt = performance.now();
+          if (onGraze) onGraze(GRAZE_POINTS);
+          sfx.graze();
         }
       }
 
@@ -854,7 +884,7 @@ function World({ playing, frozen, level, onKill, onBreach, onHit, entities, setE
   return null;
 }
 
-export default function GameScene({ controlRef, playing, level, onKill, onBreach, onShoot, onHit, frozen, resetKey, hudRef, fxRef }) {
+export default function GameScene({ controlRef, playing, level, levelProgress, onKill, onBreach, onShoot, onHit, onGraze, frozen, resetKey, hudRef, fxRef }) {
   // Entities live here, not in App: firing used to re-render the whole
   // HUD/App tree 8x/sec. Now only the scene re-renders, and memoised
   // Enemy/Laser/Ship/BlackHole children skip unless their props change.
@@ -930,7 +960,7 @@ export default function GameScene({ controlRef, playing, level, onKill, onBreach
         <StarLayers fxRef={fxRef} frozen={frozen} />
         <BlackHole />
         <CameraRig fxRef={fxRef} frozen={frozen} />
-        <World playing={playing} frozen={frozen} onHit={onHit} level={level} onKill={onKill} onBreach={onBreach} entities={entities} setEntities={setEntities} fxRef={fxRef} />
+        <World playing={playing} frozen={frozen} onHit={onHit} onGraze={onGraze} level={level} levelProgress={levelProgress} onKill={onKill} onBreach={onBreach} entities={entities} setEntities={setEntities} fxRef={fxRef} hudRef={hudRef} />
         {entities.current.lasers.map((l) => <Laser key={l.id} data={l} frozen={frozen} />)}
         {entities.current.enemies.map((e) => <Enemy key={e.id} data={e} frozen={frozen} />)}
         <EffectsPool entities={entities} frozen={frozen} />

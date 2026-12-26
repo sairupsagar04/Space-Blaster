@@ -77,9 +77,10 @@ export function stepShip(p, target, dt, dashVel = null) {
 }
 
 // --- Swept collision --------------------------------------------------------
-// Segment (a -> b) vs sphere: true if the bullet's path this step passes
-// within r of the centre. Prevents tunnelling at any frame rate / speed.
-export function sweptHit(a, b, centre, r) {
+// Segment (a -> b) vs sphere. Prevents tunnelling at any frame rate / speed.
+// sweptDistance is the closest approach of the segment to the centre;
+// sweptHit is the boolean form used for damage.
+export function sweptDistance(a, b, centre) {
   const abx = b.x - a.x; const aby = b.y - a.y; const abz = b.z - a.z;
   const apx = centre.x - a.x; const apy = centre.y - a.y; const apz = centre.z - a.z;
   const len2 = abx * abx + aby * aby + abz * abz;
@@ -89,5 +90,70 @@ export function sweptHit(a, b, centre, r) {
   const dx = a.x + abx * t - centre.x;
   const dy = a.y + aby * t - centre.y;
   const dz = a.z + abz * t - centre.z;
-  return dx * dx + dy * dy + dz * dz < r * r;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+export function sweptHit(a, b, centre, r) {
+  return sweptDistance(a, b, centre) < r;
+}
+
+// --- Graze (near-miss) bonus ------------------------------------------------
+// A tracer that passes just outside a rock's hit sphere — close enough to
+// shave regolith, not close enough to damage — earns a small flat bonus,
+// once per tracer. Rewards tight aim without changing damage or combo.
+export const GRAZE_BAND = 0.42; // world units beyond the hit radius
+export const GRAZE_POINTS = 15;
+export function isGraze(distance, hitRadius) {
+  return distance >= hitRadius && distance < hitRadius + GRAZE_BAND;
+}
+
+// --- Combo pitch escalation -------------------------------------------------
+// Each combo step raises the kill tone by a semitone (capped at x8 combo),
+// so a hot streak is audible before it is read on the HUD.
+export function comboPitch(combo) {
+  const steps = Math.min(Math.max(combo, 1), 8) - 1;
+  return Math.pow(2, steps / 12);
+}
+
+// --- Smooth difficulty ramp -------------------------------------------------
+// Difficulty is continuous in (wave, progress-through-wave): eff runs
+// 0 -> 1 across wave 1, 1 -> 2 across wave 2, ... Spawn interval, rock
+// speed and class mix all derive from eff, so nothing jumps at the wave
+// boundary — the banner marks a milestone, not a cliff.
+export function effectiveDifficulty(level, progress = 0) {
+  const p = Math.min(Math.max(progress, 0), 1);
+  return Math.max(0, level - 1) + p;
+}
+export function spawnInterval(eff) {
+  return Math.max(0.42, 1.18 - eff * 0.10);
+}
+export function speedMultiplier(eff) {
+  return 1 + eff * 0.11;
+}
+// Class mix as probabilities; darts fade in through wave 2, tanks through
+// wave 3, both capped so drones always remain the backbone.
+export function classMix(eff) {
+  const tank = Math.min(0.16, Math.max(0, (eff - 1.8) * 0.07));
+  const dart = Math.min(0.38, Math.max(0, (eff - 0.8) * 0.18));
+  return { drone: 1 - dart - tank, dart, tank };
+}
+export function pickEnemyType(roll, eff) {
+  const mix = classMix(eff);
+  if (roll < mix.tank) return 'tank';
+  if (roll < mix.tank + mix.dart) return 'dart';
+  return 'drone';
+}
+
+// --- Progression hook -------------------------------------------------------
+// What the next run is chasing: the next class unlock early on, then wave
+// milestones. killsPerLevel must match App's wave size.
+const WAVE_MILESTONES = [5, 8, 10, 15, 20, 30];
+export function nextUnlock(level, kills, killsPerLevel = 10) {
+  if (level < 2) {
+    return { wave: 2, label: 'Dart rocks', killsAway: Math.max(1, killsPerLevel - kills) };
+  }
+  if (level < 3) {
+    return { wave: 3, label: 'Tank rocks (4 HP)', killsAway: Math.max(1, killsPerLevel * 2 - kills) };
+  }
+  const wave = WAVE_MILESTONES.find((w) => w > level) ?? level + 5;
+  return { wave, label: `Wave ${wave} milestone`, killsAway: Math.max(1, (wave - 1) * killsPerLevel - kills) };
 }

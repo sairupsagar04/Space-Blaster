@@ -3,7 +3,9 @@
 import {
   advanceFixed, STEP, stepHeat, addShotHeat, HEAT_MAX,
   stepDash, triggerDash, dashReady, dashCharge, DASH_COOLDOWN,
-  stepShip, sweptHit,
+  stepShip, sweptHit, sweptDistance, isGraze, GRAZE_BAND,
+  comboPitch, effectiveDifficulty, spawnInterval, speedMultiplier,
+  classMix, pickEnemyType, nextUnlock,
 } from '../src/game/sim.js';
 
 let failures = 0;
@@ -65,6 +67,56 @@ for (const hz of [30, 60, 144, 240]) {
     sweptHit({ x: 0.5, y: 0, z: -8 }, { x: 0.5, y: 0, z: -12 }, rock, 0.55));
   check('bullet stopping short misses',
     !sweptHit({ x: 0, y: 0, z: -6 }, { x: 0, y: 0, z: -8 }, rock, 0.55));
+}
+
+// 5. Graze band: just outside hit radius counts, inside is a hit, far is
+//    nothing. sweptDistance agrees with sweptHit.
+{
+  const rock = { x: 0, y: 0, z: -10 };
+  const r = 0.71;
+  const dGraze = sweptDistance({ x: 0.9, y: 0, z: -8 }, { x: 0.9, y: 0, z: -12 }, rock);
+  check('graze distance in band', isGraze(dGraze, r) && !sweptHit({ x: 0.9, y: 0, z: -8 }, { x: 0.9, y: 0, z: -12 }, rock, r),
+    `d=${dGraze.toFixed(2)} band<${(r + GRAZE_BAND).toFixed(2)}`);
+  check('hit is not a graze', !isGraze(0.5, r));
+  check('far miss is not a graze', !isGraze(r + GRAZE_BAND + 0.01, r));
+}
+
+// 6. Combo pitch: semitone per step, capped at x8.
+{
+  check('combo x1 = unity pitch', comboPitch(1) === 1);
+  check('combo pitch rises monotonically', comboPitch(2) > 1 && comboPitch(8) > comboPitch(4));
+  check('combo pitch caps at x8', comboPitch(20) === comboPitch(8),
+    `x8=${comboPitch(8).toFixed(3)}`);
+}
+
+// 7. Difficulty ramp: continuous across wave boundaries, monotonic,
+//    bounded; class mix fades darts/tanks in and always sums to 1.
+{
+  const endWave1 = effectiveDifficulty(1, 1);
+  const startWave2 = effectiveDifficulty(2, 0);
+  check('no difficulty cliff at wave boundary', Math.abs(endWave1 - startWave2) < 1e-9,
+    `eff ${endWave1} -> ${startWave2}`);
+  check('spawn interval shrinks then floors',
+    spawnInterval(0) > spawnInterval(2) && spawnInterval(50) === 0.42);
+  check('speed multiplier grows with difficulty',
+    speedMultiplier(0) === 1 && speedMultiplier(3) > speedMultiplier(1));
+  const m0 = classMix(0); const m2 = classMix(2); const m9 = classMix(9);
+  check('wave 1 is all drones', m0.drone === 1 && m0.dart === 0 && m0.tank === 0);
+  check('darts/tanks fade in, mix sums to 1',
+    m2.dart > 0 && m9.tank > 0 && Math.abs(m9.drone + m9.dart + m9.tank - 1) < 1e-9,
+    `eff9 drone=${m9.drone.toFixed(2)} dart=${m9.dart.toFixed(2)} tank=${m9.tank.toFixed(2)}`);
+  check('pickEnemyType respects mix order',
+    pickEnemyType(0, 0) === 'drone' && pickEnemyType(0.01, 9) === 'tank' && pickEnemyType(0.99, 9) === 'drone');
+}
+
+// 8. Progression hook: next unlock label + kills-away arithmetic.
+{
+  const u1 = nextUnlock(1, 4, 10);
+  check('wave 1 chases darts', u1.wave === 2 && u1.killsAway === 6, JSON.stringify(u1));
+  const u2 = nextUnlock(2, 17, 10);
+  check('wave 2 chases tanks', u2.wave === 3 && u2.killsAway === 3, JSON.stringify(u2));
+  const u3 = nextUnlock(3, 25, 10);
+  check('wave 3+ chases milestone', u3.wave === 5 && u3.killsAway === 15, JSON.stringify(u3));
 }
 
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nAll sim tests passed.');

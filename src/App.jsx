@@ -3,6 +3,7 @@ import { Crosshair, Hand, MousePointer2, Pause, Play, RotateCcw, Shield, Volume2
 import { useHandTracking } from './hooks/useHandTracking';
 const GameScene = lazy(() => import('./GameScene')); // shell + menu paint before three.js arrives
 import { setMuted, isMuted, unlockAudio, disposeAudio, sfx } from './game/audio.js';
+import { nextUnlock } from './game/sim.js';
 import './App.css';
 
 const KILLS_PER_LEVEL = 10;
@@ -29,9 +30,14 @@ export default function App() {
   const [mutedUi, setMutedUi] = useState(() => isMuted()); // persisted in localStorage
   const [resetKey, setResetKey] = useState(0);
   const [highScore, setHighScore] = useState(() => Number(localStorage.getItem('space-blaster-high') || 0));
+  const [bestWave, setBestWave] = useState(() => Number(localStorage.getItem('space-blaster-best-wave') || 0));
   const comboTimer = useRef(null);
   const crosshairRef = useRef(null);
-  const statsRef = useRef({ shots: 0, hits: 0, bestCombo: 1 });
+  const statsRef = useRef({ shots: 0, hits: 0, bestCombo: 1, grazes: 0 });
+  // Refs mirror combo/kills so scene callbacks (kill/graze/breach) read
+  // exact current values without side effects inside state updaters.
+  const comboRef = useRef(1);
+  const killsRef = useRef(0);
   const [comboKey, setComboKey] = useState(0);
   const [flashKey, setFlashKey] = useState(0);
   const [banner, setBanner] = useState(null);
@@ -41,7 +47,7 @@ export default function App() {
   phaseRef.current = phase;
   // Shared telemetry written by the scene at frame rate, read by HUD bars
   // in the RAF below — no React re-render per frame.
-  const hudRef = useRef({ heat: 0, overheated: false, dash: 1, dashing: false, speed: 1, shield: 1 });
+  const hudRef = useRef({ heat: 0, overheated: false, dash: 1, dashing: false, speed: 1, shield: 1, hitAt: 0, grazeAt: 0 });
   const fxRef = useRef({ speed: 0.32, dashing: false, shake: 0, hitStopUntil: 0 });
   const shieldRef = useRef({ charge: 1, rechargeAt: 0 });
   const heatBarRef = useRef(null);
@@ -57,7 +63,8 @@ export default function App() {
 
   const start = useCallback(() => {
     setScore(0); setKills(0); setLives(START_LIVES); setCombo(1);
-    statsRef.current = { shots: 0, hits: 0, bestCombo: 1 };
+    comboRef.current = 1; killsRef.current = 0;
+    statsRef.current = { shots: 0, hits: 0, bestCombo: 1, grazes: 0 };
     setBanner(null); setFinalStats(null); setAnnounce('Launch. Hostiles inbound.');
     shieldRef.current = { charge: 1, rechargeAt: 0 };
     hudRef.current.shield = 1;
@@ -69,27 +76,39 @@ export default function App() {
     sfx.start();
   }, []);
 
-  const onKill = useCallback((points) => {
-    setCombo((c) => {
-      const next = Math.min(8, c + 1);
-      statsRef.current.bestCombo = Math.max(statsRef.current.bestCombo, next);
-      setScore((s) => s + points * c);
-      return next;
-    });
+  const onKill = useCallback((points, kind) => {
+    const c = comboRef.current;
+    // Kill sound lives here: App owns the combo, so pitch escalates with
+    // the streak (tank kills land deeper via power).
+    sfx.hit(c, kind === 'tank' ? 1.7 : 1);
+    setScore((s) => s + points * c);
+    const nextCombo = Math.min(8, c + 1);
+    comboRef.current = nextCombo;
+    setCombo(nextCombo);
+    statsRef.current.bestCombo = Math.max(statsRef.current.bestCombo, nextCombo);
     setComboKey((k) => k + 1);
-    setKills((k) => {
-      const next = k + 1;
-      if (next % KILLS_PER_LEVEL === 0) {
-        sfx.levelUp();
-        const lvl = next / KILLS_PER_LEVEL + 1;
-        setBanner({ level: lvl, key: next });
-        setAnnounce(`Wave ${lvl}. Hostiles faster.`);
-        setTimeout(() => setBanner(null), 1800);
-      }
-      return next;
-    });
+    const nextKills = killsRef.current + 1;
+    killsRef.current = nextKills;
+    setKills(nextKills);
+    if (nextKills % KILLS_PER_LEVEL === 0) {
+      sfx.levelUp();
+      const lvl = nextKills / KILLS_PER_LEVEL + 1;
+      const sub = lvl === 2 ? 'DART ROCKS INBOUND'
+        : lvl === 3 ? 'TANK ROCKS INBOUND — 4 HP'
+        : 'HOSTILES FASTER · DENSER STREAM';
+      setBanner({ level: lvl, sub, key: nextKills });
+      setAnnounce(`Wave ${lvl}. ${sub.toLowerCase()}.`);
+      setTimeout(() => setBanner(null), 1800);
+    }
     clearTimeout(comboTimer.current);
-    comboTimer.current = setTimeout(() => setCombo(1), 3500);
+    comboTimer.current = setTimeout(() => { comboRef.current = 1; setCombo(1); }, 3500);
+  }, []);
+
+  // Graze bonus: flat points, no combo change — tight aim pays a little
+  // even when the rock survives. Counted for the game-over stats.
+  const onGraze = useCallback((points) => {
+    statsRef.current.grazes += 1;
+    setScore((s) => s + points);
   }, []);
 
   const onBreach = useCallback(() => {
@@ -100,20 +119,31 @@ export default function App() {
       shieldRef.current.rechargeAt = performance.now() + 12000;
       hudRef.current.shield = 0;
       setShieldReadyUi(false);
-      setCombo(1);
+      comboRef.current = 1; setCombo(1);
       setFlashKey((k) => k + 1);
       setAnnounce('Shield absorbed the breach. Recharging.');
       sfx.shield();
       return;
     }
-    setCombo(1);
+    comboRef.current = 1; setCombo(1);
     setFlashKey((k) => k + 1);
     setLives((l) => {
       const next = l - 1;
       setAnnounce(next <= 0 ? 'Station overrun. Game over.' : `Hull breach. ${next} hull remaining.`);
       if (next <= 0) {
         const st = statsRef.current;
-        setFinalStats({ ...st, accuracy: st.shots ? Math.round((st.hits / st.shots) * 100) : 0 });
+        const waveReached = Math.floor(killsRef.current / KILLS_PER_LEVEL) + 1;
+        const prevBestWave = Number(localStorage.getItem('space-blaster-best-wave') || 0);
+        if (waveReached > prevBestWave) {
+          localStorage.setItem('space-blaster-best-wave', String(waveReached));
+          setBestWave(waveReached);
+        }
+        setFinalStats({
+          ...st,
+          accuracy: st.shots ? Math.round((st.hits / st.shots) * 100) : 0,
+          wave: waveReached,
+          newBestWave: waveReached > prevBestWave && prevBestWave > 0,
+        });
         setPhase('gameover');
         sfx.gameOver();
         setScore((s) => {
@@ -333,9 +363,18 @@ export default function App() {
       const x = c.handActive ? c.handX : c.touchAimActive ? c.touchAimX : c.mouseX;
       const y = c.handActive ? c.handY : c.touchAimActive ? c.touchAimY : c.mouseY;
       if (crosshairRef.current) {
-        crosshairRef.current.style.transform =
+        const el = crosshairRef.current;
+        el.style.transform =
           `translate(${(x * 0.5 + 0.5) * window.innerWidth}px, ${(-y * 0.5 + 0.5) * window.innerHeight}px) translate(-50%,-50%)`;
-        crosshairRef.current.classList.toggle('overheated', hudRef.current.overheated);
+        el.classList.toggle('overheated', hudRef.current.overheated);
+        // Reticle arc meters: heat (outer, gold->red) and dash charge
+        // (inner, cyan) sweep around the crosshair via CSS vars — read
+        // where the eyes already are, no glance at the HUD bars.
+        el.style.setProperty('--heat', hudRef.current.heat.toFixed(3));
+        el.style.setProperty('--dash', hudRef.current.dash.toFixed(3));
+        const now = performance.now();
+        el.classList.toggle('hit', now - hudRef.current.hitAt < 140);
+        el.classList.toggle('graze', now - hudRef.current.grazeAt < 220);
       }
       // Shield recharge (12 s) driven here so the bar stays honest.
       const sh = shieldRef.current;
@@ -366,14 +405,19 @@ export default function App() {
       <div className="sr-only" aria-live="polite">{announce}</div>
       {flashKey > 0 && <div key={flashKey} className="damage-flash" aria-hidden="true" />}
       {banner && phase === 'playing' && (
-        <div key={banner.key} className="level-banner" aria-hidden="true">WAVE {banner.level}</div>
+        <div key={banner.key} className="level-banner" aria-hidden="true">
+          WAVE {banner.level}
+          {banner.sub && <span className="banner-sub">{banner.sub}</span>}
+        </div>
       )}
       <Suspense fallback={<div className="scene-loading" aria-busy="true">CALIBRATING SECTOR…</div>}>
       <GameScene
         controlRef={controlRef}
         playing={phase === 'playing'}
         level={level}
+        levelProgress={levelProgress}
         onKill={onKill}
+        onGraze={onGraze}
         onBreach={onBreach}
         resetKey={resetKey}
         frozen={phase === 'paused'}
@@ -456,7 +500,12 @@ export default function App() {
 
       {/* Crosshair follows control mode */}
       {phase === 'playing' && (
-        <div className="crosshair" ref={crosshairRef} aria-hidden="true"><Crosshair size={34} /></div>
+        <div className="crosshair" ref={crosshairRef} aria-hidden="true">
+          <span className="reticle-arc heat-arc" />
+          <span className="reticle-arc dash-arc" />
+          <Crosshair size={34} />
+          <span className="hitmarker" />
+        </div>
       )}
 
       {/* Overlays */}
@@ -471,6 +520,7 @@ export default function App() {
                   <span><i className="sw drone" /> Drone rock · 100</span>
                   <span><i className="sw dart" /> Dart rock · 150 · from L2</span>
                   <span><i className="sw tank" /> Tank rock · 300 · 4 HP · from L3</span>
+                  <span>Graze a rock · +15</span>
                 </div>
                 <div className="telemetry" aria-hidden="true"><span>SECTOR 07</span><span>ORBIT STABLE</span><span>THREAT RISING</span></div>
                 <div className="menu-status">
@@ -484,7 +534,12 @@ export default function App() {
                   {mutedUi ? <VolumeX size={15} /> : <Volume2 size={15} />} {mutedUi ? 'Unmute' : 'Mute'}
                 </button>
                 <div className="keys"><span><kbd>Enter</kbd> launch</span><span><kbd>WASD</kbd> steer</span><span><kbd>Space</kbd> fire</span><span><kbd>Shift</kbd> dash</span><span><kbd>P</kbd> pause</span><span><kbd>R</kbd> restart</span><span><kbd>M</kbd> mute</span></div>
-                {highScore > 0 && <div className="best">BEST {highScore.toString().padStart(6, '0')}</div>}
+                {(highScore > 0 || bestWave > 0) && (
+                  <div className="best">
+                    BEST {highScore.toString().padStart(6, '0')}
+                    {bestWave > 0 && <> · BEST WAVE {bestWave}</>}
+                  </div>
+                )}
               </>
             )}
             {phase === 'paused' && (
@@ -504,9 +559,23 @@ export default function App() {
                     <span>ACCURACY<strong>{finalStats.accuracy}%</strong></span>
                     <span>SHOTS<strong>{finalStats.shots}</strong></span>
                     <span>BEST COMBO<strong>×{finalStats.bestCombo}</strong></span>
+                    <span>GRAZES<strong>{finalStats.grazes}</strong></span>
                   </div>
                 )}
                 {score >= highScore && score > 0 && <div className="best gold">NEW BEST SCORE</div>}
+                {finalStats?.newBestWave && <div className="best gold">NEW BEST WAVE {finalStats.wave}</div>}
+                {bestWave > 0 && !finalStats?.newBestWave && (
+                  <div className="best">BEST WAVE {bestWave}</div>
+                )}
+                {(() => {
+                  const unlock = nextUnlock(level, kills, KILLS_PER_LEVEL);
+                  return (
+                    <div className="next-unlock">
+                      NEXT: {unlock.label.toUpperCase()} AT WAVE {unlock.wave}
+                      {' '}· {unlock.killsAway} MORE KILL{unlock.killsAway === 1 ? '' : 'S'} THAN THIS RUN
+                    </div>
+                  );
+                })()}
                 <button type="button" className="btn" onClick={start} autoFocus><RotateCcw size={16} /> Fly Again</button>
               </>
             )}

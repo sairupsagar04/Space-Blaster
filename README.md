@@ -33,13 +33,21 @@ Camera access is optional — without it, the game runs on mouse control.
   they cool — pace your shots.
 - **Dash.** A short boost burst with FOV kick; the starfield streams
   faster while boosting.
-- **Waves** every 10 kills: spawns quicken, enemies speed up.
+- **Waves** every 10 kills. Difficulty (spawn rate, rock speed, class
+  mix) ramps continuously *within* each wave, so wave boundaries are
+  milestones, not cliffs; the banner calls out what's inbound.
 - **Enemy classes**
   - *Drone* — 100 pts, standard approach.
   - *Dart* — 150 pts, fast, weaves side to side (from level 2).
   - *Tank* — 300 pts, 4 HP, slow and large (from level 3).
 - **Combo multiplier** up to ×8 for consecutive kills within 3.5 s.
-- **High score** saved in `localStorage`.
+  Kill pitch rises a semitone per combo step, so a hot streak is audible.
+- **Graze bonus.** A tracer that shaves past a rock without hitting earns
+  +15 (once per tracer) with a cyan spark and tick.
+- **Reticle meters.** Heat (outer arc) and dash charge (inner arc) sweep
+  around the crosshair; a hitmarker flashes on damaging hits.
+- **High score and best wave** saved in `localStorage`; game over shows
+  the next unlock/milestone and how many more kills it needs.
 
 ## The black hole
 
