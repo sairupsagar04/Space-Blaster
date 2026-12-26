@@ -5,7 +5,7 @@ import {
   stepDash, triggerDash, dashReady, dashCharge, DASH_COOLDOWN,
   stepShip, sweptHit, sweptDistance, isGraze, GRAZE_BAND,
   comboPitch, effectiveDifficulty, spawnInterval, speedMultiplier,
-  classMix, pickEnemyType, nextUnlock,
+  classMix, pickEnemyType, nextUnlock, isMilestoneKill, isGrazeVent, hitmarkerScale,
 } from '../src/game/sim.js';
 
 let failures = 0;
@@ -119,5 +119,8 @@ for (const hz of [30, 60, 144, 240]) {
   check('wave 3+ chases milestone', u3.wave === 5 && u3.killsAway === 15, JSON.stringify(u3));
 }
 
+check('milestone every 20 kills', isMilestoneKill(20)&&isMilestoneKill(40)&&!isMilestoneKill(19)&&!isMilestoneKill(0));
+check('graze vent every 5', isGrazeVent(5)&&!isGrazeVent(4));
+check('hitmarker scales with combo capped', hitmarkerScale(1)===1&&hitmarkerScale(8)>hitmarkerScale(2)&&hitmarkerScale(99)===hitmarkerScale(8));
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nAll sim tests passed.');
 process.exit(failures ? 1 : 0);

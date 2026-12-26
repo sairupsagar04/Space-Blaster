@@ -322,7 +322,7 @@ html,body{overscroll-behavior:none}
     linear-gradient(-45deg,transparent calc(50% - 1px),var(--gold) calc(50% - 1px),var(--gold) calc(50% + 1px),transparent calc(50% + 1px));
   -webkit-mask:radial-gradient(circle,transparent 55%,#000 58%,#000 78%,transparent 82%);
   mask:radial-gradient(circle,transparent 55%,#000 58%,#000 78%,transparent 82%)}
-.crosshair.hit .hitmarker{opacity:1}
+.crosshair.hit .hitmarker{opacity:1;transform:scale(var(--hit-scale,1))}
 .crosshair.graze{color:rgba(103,232,249,1)}
 .level-banner{text-align:center}
 .banner-sub{display:block;margin-top:8px;font-family:'Share Tech Mono',monospace;

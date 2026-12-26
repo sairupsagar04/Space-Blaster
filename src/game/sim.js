@@ -157,3 +157,12 @@ export function nextUnlock(level, kills, killsPerLevel = 10) {
   const wave = WAVE_MILESTONES.find((w) => w > level) ?? level + 5;
   return { wave, label: `Wave ${wave} milestone`, killsAway: Math.max(1, (wave - 1) * killsPerLevel - kills) };
 }
+
+// --- Milestone / graze economy (team consult 2026-12-26) ------------------
+// Predictable relief: every 20 kills instantly recharges shield; every
+// 5 grazes vents shield recharge too. Pure predicates, unit-tested.
+export const MILESTONE_KILLS = 20;
+export const GRAZE_VENT_EVERY = 5;
+export const isMilestoneKill = (kills) => kills > 0 && kills % MILESTONE_KILLS === 0;
+export const isGrazeVent = (grazes) => grazes > 0 && grazes % GRAZE_VENT_EVERY === 0;
+export const hitmarkerScale = (combo) => 1 + (Math.min(Math.max(combo, 1), 8) - 1) * 0.06;

@@ -3,7 +3,10 @@ import { Crosshair, Hand, MousePointer2, Pause, Play, RotateCcw, Shield, Volume2
 import { useHandTracking } from './hooks/useHandTracking';
 const GameScene = lazy(() => import('./GameScene')); // shell + menu paint before three.js arrives
 import { setMuted, isMuted, unlockAudio, disposeAudio, sfx } from './game/audio.js';
-import { nextUnlock } from './game/sim.js';
+import { nextUnlock, isMilestoneKill, isGrazeVent, hitmarkerScale } from './game/sim.js';
+// Guarded storage (team-backend): private mode / corrupt values never crash boot.
+const readNum=(k)=>{try{const v=Number(localStorage.getItem(k));return Number.isFinite(v)&&v>0?v:0;}catch{return 0;}};
+const writeNum=(k,v)=>{try{localStorage.setItem(k,String(v));}catch{}};
 import './App.css';
 
 const KILLS_PER_LEVEL = 10;
@@ -29,8 +32,8 @@ export default function App() {
   const [combo, setCombo] = useState(1);
   const [mutedUi, setMutedUi] = useState(() => isMuted()); // persisted in localStorage
   const [resetKey, setResetKey] = useState(0);
-  const [highScore, setHighScore] = useState(() => Number(localStorage.getItem('space-blaster-high') || 0));
-  const [bestWave, setBestWave] = useState(() => Number(localStorage.getItem('space-blaster-best-wave') || 0));
+  const [highScore, setHighScore] = useState(() => readNum('space-blaster-high'));
+  const [bestWave, setBestWave] = useState(() => readNum('space-blaster-best-wave'));
   const comboTimer = useRef(null);
   const crosshairRef = useRef(null);
   const statsRef = useRef({ shots: 0, hits: 0, bestCombo: 1, grazes: 0 });
@@ -90,6 +93,7 @@ export default function App() {
     const nextKills = killsRef.current + 1;
     killsRef.current = nextKills;
     setKills(nextKills);
+    if (isMilestoneKill(nextKills) && shieldRef.current.charge < 1) { shieldRef.current={charge:1,rechargeAt:0}; hudRef.current.shield=1; setShieldReadyUi(true); setAnnounce('Milestone: shield recharged.'); sfx.shield(); }
     if (nextKills % KILLS_PER_LEVEL === 0) {
       sfx.levelUp();
       const lvl = nextKills / KILLS_PER_LEVEL + 1;
@@ -109,6 +113,7 @@ export default function App() {
   const onGraze = useCallback((points) => {
     statsRef.current.grazes += 1;
     setScore((s) => s + points);
+    if (isGrazeVent(statsRef.current.grazes) && shieldRef.current.charge < 1) { shieldRef.current={charge:1,rechargeAt:0}; hudRef.current.shield=1; setShieldReadyUi(true); setAnnounce('Graze vent: shield recharged.'); sfx.shield(); }
   }, []);
 
   const onBreach = useCallback(() => {
@@ -133,9 +138,9 @@ export default function App() {
       if (next <= 0) {
         const st = statsRef.current;
         const waveReached = Math.floor(killsRef.current / KILLS_PER_LEVEL) + 1;
-        const prevBestWave = Number(localStorage.getItem('space-blaster-best-wave') || 0);
+        const prevBestWave = readNum('space-blaster-best-wave');
         if (waveReached > prevBestWave) {
-          localStorage.setItem('space-blaster-best-wave', String(waveReached));
+          writeNum('space-blaster-best-wave', waveReached);
           setBestWave(waveReached);
         }
         setFinalStats({
@@ -147,8 +152,8 @@ export default function App() {
         setPhase('gameover');
         sfx.gameOver();
         setScore((s) => {
-          if (s > Number(localStorage.getItem('space-blaster-high') || 0)) {
-            localStorage.setItem('space-blaster-high', String(s));
+          if (s > readNum('space-blaster-high')) {
+            writeNum('space-blaster-high', s);
             setHighScore(s);
           }
           return s;
@@ -372,6 +377,7 @@ export default function App() {
         // where the eyes already are, no glance at the HUD bars.
         el.style.setProperty('--heat', hudRef.current.heat.toFixed(3));
         el.style.setProperty('--dash', hudRef.current.dash.toFixed(3));
+        el.style.setProperty('--hit-scale', hitmarkerScale(comboRef.current).toFixed(2));
         const now = performance.now();
         el.classList.toggle('hit', now - hudRef.current.hitAt < 140);
         el.classList.toggle('graze', now - hudRef.current.grazeAt < 220);
