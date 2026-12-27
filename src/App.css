@@ -332,3 +332,94 @@ html,body{overscroll-behavior:none}
 @media (prefers-reduced-motion: reduce){
   .crosshair{transition:none}
 }
+
+/* Skill-stack pass 2026-12-27: hallmark (structure), emil-design-eng +
+   choreograph + apple-design (motion), better-typography,
+   interface-design (tokens/states), break-ui (worst cases).
+   Identity kept: Gargantua gold/cyan FUI, clipped corners, Michroma. */
+:root{
+  --ease-out-expo:cubic-bezier(.16,1,.3,1);
+  --ease-spring:cubic-bezier(.34,1.4,.64,1);
+  --dur-press:120ms; --dur-ui:200ms; --dur-enter:520ms;
+  --space-1:6px; --space-2:12px; --space-3:20px; --space-4:32px;
+}
+
+/* Hallmark: menu stops being a centred card. It is a mission briefing
+   anchored to the left rail, black hole visible on the right; pause and
+   game-over stay centred because they interrupt play. */
+.overlay-menu{place-items:center start;padding-left:clamp(20px,7vw,110px)}
+.card-menu{max-width:600px;border-left:3px solid var(--gold)}
+.card-menu::before{content:"SECTOR 07 — DEFENCE BRIEFING";position:absolute;top:18px;right:22px;
+  font-family:'Share Tech Mono',monospace;font-size:10px;letter-spacing:.26em;color:var(--cyan)}
+.card-menu h1{font-size:clamp(46px,6.4vw,72px);letter-spacing:.01em}
+.card-menu .legend{display:grid;grid-template-columns:1fr 1fr;gap:10px 24px}
+@media (max-width:820px){
+  .overlay-menu{place-items:center;padding:20px}
+  .card-menu::before{display:none}
+  .card-menu .legend{grid-template-columns:1fr}
+}
+
+/* Choreograph: one entrance, sequenced — briefing lines arrive in
+   reading order with overlap, title chars lead. Transform/opacity only. */
+.card-menu > *{animation:briefIn var(--dur-enter) var(--ease-out-expo) both}
+.card-menu > :nth-child(1){animation-delay:0ms}
+.card-menu > :nth-child(2){animation-delay:90ms}
+.card-menu > :nth-child(3){animation-delay:160ms}
+.card-menu > :nth-child(4){animation-delay:220ms}
+.card-menu > :nth-child(5){animation-delay:280ms}
+.card-menu > :nth-child(6),.card-menu > :nth-child(7){animation-delay:340ms}
+.card-menu > :nth-child(8),.card-menu > :nth-child(9){animation-delay:400ms}
+@keyframes briefIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+/* HUD arrives as one system when a run starts, panels from their edges. */
+.app.playing .hud-top .panel{animation:hudIn 420ms var(--ease-out-expo) both}
+.app.playing .hud-top .panel:nth-child(2){animation-delay:60ms}
+.app.playing .hud-top .panel:nth-child(3){animation-delay:120ms}
+.app.playing .hud-bottom{animation:hudIn 420ms var(--ease-out-expo) 160ms both}
+@keyframes hudIn{from{opacity:0;transform:translateY(-10px)}to{opacity:1;transform:none}}
+.app.playing .hud-bottom{animation-name:hudInUp}
+@keyframes hudInUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+
+/* Emil/Apple: press feedback is immediate and physical; hover lift only
+   where a real pointer exists (touch must not stick in hover state). */
+.btn,.icon-btn,.boost-btn{transition:transform var(--dur-press) var(--ease-out-expo),background var(--dur-ui),border-color var(--dur-ui),color var(--dur-ui)}
+.btn:active{transform:scale(.97)}
+.icon-btn:active,.boost-btn:active{transform:scale(.94)}
+@media (hover:none){
+  .btn:hover{transform:none;background:var(--gold)}
+  .icon-btn:hover{transform:none}
+}
+.btn:focus-visible,.icon-btn:focus-visible,.boost-btn:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+
+/* Typography: tabular figures everywhere numbers change, balanced
+   display lines, pretty body wrap, no orphaned label tracking. */
+.score,.sub,.vel,.final-stats strong,.best{font-variant-numeric:tabular-nums lining-nums}
+.card h1{text-wrap:balance}
+.card p{text-wrap:pretty;hyphens:none}
+.label,.telemetry,.banner-sub{font-kerning:none}
+.keys kbd{white-space:nowrap}
+
+/* Break-UI worst cases: seven-figure score, 320px viewport, long
+   status strings, huge final stats — shrink/clip, never push layout. */
+.score-panel{min-width:0}
+.score{font-size:clamp(20px,3.2vw,32px);white-space:nowrap;overflow:hidden;text-overflow:clip}
+.sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34ch;margin-inline:auto}
+.status-line{white-space:normal;line-height:1.5}
+.final-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:18px 24px}
+.level-banner{max-width:92vw;text-wrap:balance}
+.card{max-height:calc(var(--app-h,100dvh) - 32px);overflow-y:auto;overscroll-behavior:contain}
+@media (max-width:380px){
+  .hud{padding:10px}
+  .panel{padding:8px 10px}
+  .panel.right{min-width:92px}
+  .score-panel{padding:8px 10px}
+  .cam{display:none}
+  .card{padding:26px 18px 22px}
+  .card h1{font-size:30px}
+  .icon-btn{width:44px;height:44px;min-width:44px}
+  .boost-btn{min-height:44px;padding:0 10px}
+}
+@media (prefers-reduced-motion: reduce){
+  .card-menu > *,.app.playing .hud-top .panel,.app.playing .hud-bottom{animation:none}
+  .btn,.icon-btn,.boost-btn{transition:none}
+  .btn:active,.icon-btn:active,.boost-btn:active{transform:none}
+}

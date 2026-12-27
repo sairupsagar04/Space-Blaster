@@ -363,6 +363,10 @@ export default function App() {
 
   useEffect(() => {
     let raf;
+    // Write-on-change cache (react-best-practices): the HUD RAF must not
+    // touch style/textContent when the rounded value is unchanged —
+    // unconditional writes every frame force style recalc over WebGL.
+    const written = { heat: '', dash: '', hitScale: '', heatW: '', dashW: '', shieldW: '', speed: '', overheated: null, hit: null, graze: null };
     const tick = () => {
       const c = controlRef.current;
       const x = c.handActive ? c.handX : c.touchAimActive ? c.touchAimX : c.mouseX;
@@ -371,16 +375,24 @@ export default function App() {
         const el = crosshairRef.current;
         el.style.transform =
           `translate(${(x * 0.5 + 0.5) * window.innerWidth}px, ${(-y * 0.5 + 0.5) * window.innerHeight}px) translate(-50%,-50%)`;
-        el.classList.toggle('overheated', hudRef.current.overheated);
+        if (written.overheated !== hudRef.current.overheated) {
+          written.overheated = hudRef.current.overheated;
+          el.classList.toggle('overheated', written.overheated);
+        }
         // Reticle arc meters: heat (outer, gold->red) and dash charge
         // (inner, cyan) sweep around the crosshair via CSS vars — read
         // where the eyes already are, no glance at the HUD bars.
-        el.style.setProperty('--heat', hudRef.current.heat.toFixed(3));
-        el.style.setProperty('--dash', hudRef.current.dash.toFixed(3));
-        el.style.setProperty('--hit-scale', hitmarkerScale(comboRef.current).toFixed(2));
+        const heat = hudRef.current.heat.toFixed(3);
+        if (written.heat !== heat) { written.heat = heat; el.style.setProperty('--heat', heat); }
+        const dash = hudRef.current.dash.toFixed(3);
+        if (written.dash !== dash) { written.dash = dash; el.style.setProperty('--dash', dash); }
+        const hitScale = hitmarkerScale(comboRef.current).toFixed(2);
+        if (written.hitScale !== hitScale) { written.hitScale = hitScale; el.style.setProperty('--hit-scale', hitScale); }
         const now = performance.now();
-        el.classList.toggle('hit', now - hudRef.current.hitAt < 140);
-        el.classList.toggle('graze', now - hudRef.current.grazeAt < 220);
+        const hit = now - hudRef.current.hitAt < 140;
+        if (written.hit !== hit) { written.hit = hit; el.classList.toggle('hit', hit); }
+        const graze = now - hudRef.current.grazeAt < 220;
+        if (written.graze !== graze) { written.graze = graze; el.classList.toggle('graze', graze); }
       }
       // Shield recharge (12 s) driven here so the bar stays honest.
       const sh = shieldRef.current;
@@ -392,13 +404,21 @@ export default function App() {
       }
       const hud = hudRef.current;
       if (heatBarRef.current) {
-        heatBarRef.current.style.width = `${hud.heat * 100}%`;
+        const w = `${(hud.heat * 100).toFixed(1)}%`;
+        if (written.heatW !== w) { written.heatW = w; heatBarRef.current.style.width = w; }
         heatBarRef.current.parentElement.classList.toggle('overheated', hud.overheated);
       }
-      if (dashBarRef.current) dashBarRef.current.style.width = `${hud.dash * 100}%`;
-      if (shieldBarRef.current) shieldBarRef.current.style.width = `${hud.shield * 100}%`;
+      if (dashBarRef.current) {
+        const w = `${(hud.dash * 100).toFixed(1)}%`;
+        if (written.dashW !== w) { written.dashW = w; dashBarRef.current.style.width = w; }
+      }
+      if (shieldBarRef.current) {
+        const w = `${(hud.shield * 100).toFixed(1)}%`;
+        if (written.shieldW !== w) { written.shieldW = w; shieldBarRef.current.style.width = w; }
+      }
       if (speedRef.current) {
-        speedRef.current.textContent = hud.dashing ? 'BOOST' : `VEL ${(hud.speed * 38).toFixed(0)}`;
+        const label = hud.dashing ? 'BOOST' : `VEL ${(hud.speed * 38).toFixed(0)}`;
+        if (written.speed !== label) { written.speed = label; speedRef.current.textContent = label; }
       }
       raf = requestAnimationFrame(tick);
     };
@@ -516,8 +536,8 @@ export default function App() {
 
       {/* Overlays */}
       {phase !== 'playing' && (
-        <div className="overlay">
-          <div className="card glass" role="dialog" aria-modal="true" aria-labelledby="card-title">
+        <div className={`overlay overlay-${phase}`}>
+          <div className={`card glass card-${phase}`} role="dialog" aria-modal="true" aria-labelledby="card-title">
             {phase === 'menu' && (
               <>
                 <h1 id="card-title" className="menu-title" string="split" string-split="line[center]|char-line[start]">Space <em>Blaster</em></h1>
