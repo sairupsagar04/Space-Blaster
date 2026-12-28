@@ -1,7 +1,8 @@
 import React, { memo, useEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { glowTexture } from '../game/glowTexture.js';
+import { makeSpaceEnvTexture } from './cinematic.js';
 
 // Forward-flight environment: three parallax star layers streaming toward
 // the camera (the ship is always moving forward), soft nebula sprites
@@ -216,6 +217,128 @@ export const EffectsPool = memo(function EffectsPool({ entities, frozen }) {
             blending={THREE.AdditiveBlending} toneMapped={false} fog={false} />
         </mesh>
       ))}
+    </group>
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Cinematic layers (ten-layer pass): PMREM environment (ambient GI approx +
+// metal reflections), instanced distant asteroid field (geometry depth in
+// ONE draw call), near dust motes for parallax volume, and a warm god-glow
+// sprite at the black hole. All pooled/preallocated, quality-gated.
+// ---------------------------------------------------------------------------
+
+export const CinematicEnv = memo(function CinematicEnv({ quality }) {
+  const scene = useThree((s) => s.scene);
+  const gl = useThree((s) => s.gl);
+  useEffect(() => {
+    if (quality === 'low') return undefined;
+    const pmrem = new THREE.PMREMGenerator(gl);
+    const envTex = makeSpaceEnvTexture();
+    const rt = pmrem.fromEquirectangular(envTex);
+    scene.environment = rt.texture;
+    scene.environmentIntensity = 0.55;
+    return () => {
+      scene.environment = null;
+      rt.dispose();
+      envTex.dispose();
+      pmrem.dispose();
+    };
+  }, [scene, gl, quality]);
+  return null;
+});
+
+const FIELD_COUNT = { cinematic: 220, balanced: 130, low: 0 };
+export const DistantField = memo(function DistantField({ fxRef, frozen, quality }) {
+  const count = FIELD_COUNT[quality] ?? 130;
+  const ref = useRef();
+  const data = useMemo(() => {
+    const items = [];
+    let s = 13579;
+    const rand = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+    for (let i = 0; i < 220; i++) {
+      const side = rand() < 0.5 ? -1 : 1;
+      items.push({
+        x: side * (7 + rand() * 26), y: (rand() - 0.5) * 22,
+        z: 4 - rand() * 70, scale: 0.35 + rand() * 1.9,
+        rx: rand() * 6.28, ry: rand() * 6.28, spin: (rand() - 0.5) * 0.35,
+      });
+    }
+    return items;
+  }, []);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  useFrame((_, dt) => {
+    if (!ref.current || frozen || count === 0) return;
+    const step = Math.min(dt, 0.05) * fxRef.current.speed;
+    for (let i = 0; i < count; i++) {
+      const it = data[i];
+      it.z += step * 3.2;
+      it.ry += step * it.spin;
+      if (it.z > 6) it.z -= 72;
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(it.rx, it.ry, 0);
+      dummy.scale.setScalar(it.scale);
+      dummy.updateMatrix();
+      ref.current.setMatrixAt(i, dummy.matrix);
+    }
+    ref.current.instanceMatrix.needsUpdate = true;
+  });
+  if (count === 0) return null;
+  return (
+    <instancedMesh ref={ref} args={[undefined, undefined, count]} frustumCulled={false}>
+      <icosahedronGeometry args={[1, 1]} />
+      <meshStandardMaterial color="#5d4a3c" roughness={0.97} metalness={0.03} flatShading />
+    </instancedMesh>
+  );
+});
+
+export const DustMotes = memo(function DustMotes({ fxRef, frozen, quality }) {
+  const count = quality === 'cinematic' ? 420 : quality === 'balanced' ? 220 : 0;
+  const geo = useMemo(() => {
+    const pos = new Float32Array(420 * 3);
+    for (let i = 0; i < 420; i++) {
+      pos[i * 3] = (Math.random() - 0.5) * 17;
+      pos[i * 3 + 1] = (Math.random() - 0.5) * 10;
+      pos[i * 3 + 2] = 5 - Math.random() * 34;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    return g;
+  }, []);
+  useEffect(() => () => geo.dispose(), [geo]);
+  useFrame((_, dt) => {
+    if (frozen || count === 0) return;
+    const pos = geo.attributes.position.array;
+    const dz = Math.min(dt, 0.05) * 13 * fxRef.current.speed;
+    for (let i = 0; i < count; i++) {
+      pos[i * 3 + 2] += dz;
+      if (pos[i * 3 + 2] > 5.5) pos[i * 3 + 2] -= 34;
+    }
+    geo.attributes.position.needsUpdate = true;
+  });
+  if (count === 0) return null;
+  return (
+    <points geometry={geo} frustumCulled={false}>
+      <pointsMaterial size={0.035} map={glowTexture()} color="#cfe4ff" transparent
+        opacity={0.5} depthWrite={false} blending={THREE.AdditiveBlending} sizeAttenuation fog={false} />
+    </points>
+  );
+});
+
+// Warm volumetric-feel glow anchored on the black hole + a faint cool
+// counter-glow: sells depth/light direction without a volumetrics pass.
+export const LightGlow = memo(function LightGlow({ quality }) {
+  if (quality === 'low') return null;
+  return (
+    <group>
+      <sprite position={[6.8, 2.6, -31]} scale={[26, 17, 1]}>
+        <spriteMaterial map={glowTexture()} color="#ff9a4d" transparent opacity={0.16}
+          depthWrite={false} blending={THREE.AdditiveBlending} fog={false} />
+      </sprite>
+      <sprite position={[-14, -7, -38]} scale={[30, 20, 1]}>
+        <spriteMaterial map={glowTexture()} color="#2b5aa8" transparent opacity={0.12}
+          depthWrite={false} blending={THREE.AdditiveBlending} fog={false} />
+      </sprite>
     </group>
   );
 });

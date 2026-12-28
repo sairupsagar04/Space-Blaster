@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { Crosshair, Hand, MousePointer2, Pause, Play, RotateCcw, Shield, Volume2, VolumeX, Zap } from 'lucide-react';
+import { Crosshair, Hand, MousePointer2, Pause, Play, RotateCcw, Shield, Volume2, VolumeX, Zap, Sparkles } from 'lucide-react';
 import { useHandTracking } from './hooks/useHandTracking';
 const GameScene = lazy(() => import('./GameScene')); // shell + menu paint before three.js arrives
 import { setMuted, isMuted, unlockAudio, disposeAudio, sfx } from './game/audio.js';
@@ -31,6 +31,19 @@ export default function App() {
   const [lives, setLives] = useState(START_LIVES);
   const [combo, setCombo] = useState(1);
   const [mutedUi, setMutedUi] = useState(() => isMuted()); // persisted in localStorage
+  // Cinematic quality tier: cinematic (shadows/CA/full field) | balanced | low.
+  const [quality, setQuality] = useState(() => {
+    try {
+      const q = localStorage.getItem('space-blaster-quality');
+      if (q === 'cinematic' || q === 'balanced' || q === 'low') return q;
+    } catch { /* private mode */ }
+    return window.matchMedia('(pointer: coarse)').matches ? 'balanced' : 'cinematic';
+  });
+  const cycleQuality = () => setQuality((q) => {
+    const next = q === 'cinematic' ? 'balanced' : q === 'balanced' ? 'low' : 'cinematic';
+    try { localStorage.setItem('space-blaster-quality', next); } catch { /* ignore */ }
+    return next;
+  });
   const [resetKey, setResetKey] = useState(0);
   const [highScore, setHighScore] = useState(() => readNum('space-blaster-high'));
   const [bestWave, setBestWave] = useState(() => readNum('space-blaster-best-wave'));
@@ -451,6 +464,7 @@ export default function App() {
         onHit={countHit}
         hudRef={hudRef}
         fxRef={fxRef}
+        quality={quality}
       />
       </Suspense>
 
@@ -517,6 +531,9 @@ export default function App() {
             {phase === 'playing' && (
               <button type="button" className="icon-btn glass" onClick={() => setPhase('paused')} aria-label="Pause"><Pause size={16} /></button>
             )}
+            <button type="button" className="icon-btn glass" onClick={cycleQuality} aria-label={`Graphics quality: ${quality}. Tap to change`} title={`Quality: ${quality}`}>
+              <Sparkles size={16} />
+            </button>
             <button type="button" className="icon-btn glass" onClick={toggleMute} aria-label={mutedUi ? "Unmute" : "Mute"} aria-pressed={mutedUi}>
               {mutedUi ? <VolumeX size={16} /> : <Volume2 size={16} />}
             </button>
@@ -558,6 +575,9 @@ export default function App() {
                 <button type="button" className="btn" onClick={start} autoFocus><Play size={16} /> Launch</button>
                 <button type="button" className="btn ghost" onClick={toggleMute} aria-pressed={mutedUi}>
                   {mutedUi ? <VolumeX size={15} /> : <Volume2 size={15} />} {mutedUi ? 'Unmute' : 'Mute'}
+                </button>
+                <button type="button" className="btn ghost" onClick={cycleQuality} aria-label={`Graphics quality: ${quality}. Tap to change`}>
+                  <Sparkles size={15} /> {quality === 'cinematic' ? 'Cinematic' : quality === 'balanced' ? 'Balanced' : 'Low'} graphics
                 </button>
                 <div className="keys"><span><kbd>Enter</kbd> launch</span><span><kbd>WASD</kbd> steer</span><span><kbd>Space</kbd> fire</span><span><kbd>Shift</kbd> dash</span><span><kbd>P</kbd> pause</span><span><kbd>R</kbd> restart</span><span><kbd>M</kbd> mute</span></div>
                 {(highScore > 0 || bestWave > 0) && (

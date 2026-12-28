@@ -1,11 +1,12 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
-import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
+import { EffectComposer, Bloom, Vignette, ChromaticAberration } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { sfx } from './game/audio.js';
 import { rayFromNdc, chooseAimPoint } from './game/aim.js';
 import { advanceFixed, stepHeat, addShotHeat, stepDash, triggerDash, dashCharge, stepShip, sweptDistance, isGraze, GRAZE_POINTS, effectiveDifficulty, spawnInterval, speedMultiplier, pickEnemyType, DASH_SPEED } from './game/sim.js';
-import { StarLayers, Nebula, CameraRig, EffectsPool } from './scene/Environment.jsx';
+import { StarLayers, Nebula, CameraRig, EffectsPool, CinematicEnv, DistantField, DustMotes, LightGlow } from './scene/Environment.jsx';
+import { getRockMaps, getHullMaps } from './scene/cinematic.js';
 import { glowTexture } from './game/glowTexture.js';
 
 // ---------------------------------------------------------------------------
@@ -462,9 +463,12 @@ const PlayerShip = memo(function PlayerShip({ controlRef, playing, frozen, onFir
     }
   });
 
-  const hull = <meshStandardMaterial color="#1b2436" metalness={0.85} roughness={0.32} />;
+  const hullMaps = getHullMaps();
+  const hull = <meshStandardMaterial color="#232f47" metalness={0.88} roughness={0.34}
+    normalMap={hullMaps.normalMap} normalScale={[0.55, 0.55]}
+    roughnessMap={hullMaps.roughnessMap} envMapIntensity={1.25} />;
   const dark = <meshStandardMaterial color="#0b0f1a" metalness={0.7} roughness={0.45} />;
-  const trim = <meshStandardMaterial color="#c9a86a" metalness={0.95} roughness={0.25} />;
+  const trim = <meshStandardMaterial color="#c9a86a" metalness={0.95} roughness={0.22} envMapIntensity={1.5} />;
 
   return (
     <group ref={ship} position={[0, -0.55, 2.9]}>
@@ -642,8 +646,11 @@ function asteroidVariant(type, seed) {
   if (!ASTEROID_POOL[type]) {
     ASTEROID_POOL[type] = [11, 47, 83, 129].map((sd) => makeAsteroidGeometry(type, sd));
     const t = ENEMY_TYPES[type];
+    const rockMaps = getRockMaps();
     ROCK_MATERIALS[type] = new THREE.MeshStandardMaterial({
       vertexColors: true, flatShading: true, roughness: 0.96, metalness: 0.04,
+      normalMap: rockMaps.normalMap, normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: rockMaps.roughnessMap, envMapIntensity: 0.5,
       emissive: new THREE.Color(t.emissive), emissiveIntensity: 0.10,
     });
     BEACON_MATERIALS[type] = new THREE.MeshStandardMaterial({
@@ -701,7 +708,7 @@ const Enemy = memo(function Enemy({ data, frozen }) {
   });
   return (
     <group ref={ref} position={[data.pos.x, data.pos.y, data.pos.z]}>
-      <mesh ref={rockRef} geometry={geometry} material={ROCK_MATERIALS[data.type]} />
+      <mesh ref={rockRef} geometry={geometry} material={ROCK_MATERIALS[data.type]} castShadow receiveShadow />
       {/* Class beacon: small pulsing mineral light embedded in the rock,
           replaces the old torus rings. Colour = class (legend in menu). */}
       <mesh ref={beaconRef} position={[0, t.radius * 0.55, t.radius * 0.55]}
@@ -884,7 +891,7 @@ function World({ playing, frozen, level, levelProgress, onKill, onBreach, onHit,
   return null;
 }
 
-export default function GameScene({ controlRef, playing, level, levelProgress, onKill, onBreach, onShoot, onHit, onGraze, frozen, resetKey, hudRef, fxRef }) {
+export default function GameScene({ controlRef, playing, level, levelProgress, onKill, onBreach, onShoot, onHit, onGraze, frozen, resetKey, hudRef, fxRef, quality = 'balanced' }) {
   // Entities live here, not in App: firing used to re-render the whole
   // HUD/App tree 8x/sec. Now only the scene re-renders, and memoised
   // Enemy/Laser/Ship/BlackHole children skip unless their props change.
@@ -907,8 +914,9 @@ export default function GameScene({ controlRef, playing, level, levelProgress, o
   // buffer to the container; this keeps pixel cost bounded on phones.
   const computeDpr = useCallback(() => {
     const coarse = window.matchMedia('(pointer: coarse)').matches;
-    return Math.min(window.devicePixelRatio || 1, coarse ? 1.25 : 1.5);
-  }, []);
+    const cap = quality === 'cinematic' ? (coarse ? 1.5 : 1.75) : quality === 'low' ? 1 : (coarse ? 1.25 : 1.5);
+    return Math.min(window.devicePixelRatio || 1, cap);
+  }, [quality]);
   const [dpr, setDpr] = useState(() => (typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 1.5)));
   useEffect(() => {
     let raf = 0;
@@ -927,7 +935,7 @@ export default function GameScene({ controlRef, playing, level, levelProgress, o
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
     };
-  }, [computeDpr]);
+  }, [computeDpr, quality]);
 
   const fire = useCallback((pos, aim) => {
     if (onShoot) onShoot();
@@ -950,14 +958,24 @@ export default function GameScene({ controlRef, playing, level, levelProgress, o
       {/* No key={resetKey}: remounting Canvas tore down the WebGL context
           and recompiled every shader on each start/restart (a freeze).
           Entities reset via effect instead. */}
-      <Canvas frameloop="always" camera={{ position: [0, 0, 5], fov: 65 }} gl={{ antialias: false, powerPreference: 'high-performance' }} dpr={dpr}>
+      <Canvas frameloop="always" shadows={quality === 'cinematic'} camera={{ position: [0, 0, 5], fov: 65 }}
+        gl={{ antialias: false, powerPreference: 'high-performance', toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.12 }} dpr={dpr}>
         <color attach="background" args={['#04060c']} />
         <fog attach="fog" args={['#04060c', 18, 46]} />
-        <ambientLight intensity={0.35} />
-        <directionalLight position={[6, 8, 6]} intensity={2.2} color="#fff2dd" />
+        <hemisphereLight args={['#3a4a72', '#14100c', 0.55]} />
+        <directionalLight position={[7, 6, 4]} intensity={2.6} color="#ffe3c2"
+          castShadow={quality === 'cinematic'}
+          shadow-mapSize={[1024, 1024]}
+          shadow-camera-left={-7} shadow-camera-right={7}
+          shadow-camera-top={5} shadow-camera-bottom={-5}
+          shadow-camera-near={1} shadow-camera-far={30} shadow-bias={-0.0004} />
         <pointLight position={[-8, -4, 2]} color="#2b4a7a" intensity={40} distance={40} decay={1.8} />
+        <CinematicEnv quality={quality} />
         <Nebula fxRef={fxRef} frozen={frozen} />
+        <LightGlow quality={quality} />
+        <DistantField fxRef={fxRef} frozen={frozen} quality={quality} />
         <StarLayers fxRef={fxRef} frozen={frozen} />
+        <DustMotes fxRef={fxRef} frozen={frozen} quality={quality} />
         <BlackHole />
         <CameraRig fxRef={fxRef} frozen={frozen} />
         <World playing={playing} frozen={frozen} onHit={onHit} onGraze={onGraze} level={level} levelProgress={levelProgress} onKill={onKill} onBreach={onBreach} entities={entities} setEntities={setEntities} fxRef={fxRef} hudRef={hudRef} />
@@ -966,8 +984,11 @@ export default function GameScene({ controlRef, playing, level, levelProgress, o
         <EffectsPool entities={entities} frozen={frozen} />
         <PlayerShip controlRef={controlRef} playing={playing} frozen={frozen} onFire={fire} entities={entities} hudRef={hudRef} fxRef={fxRef} />
         <EffectComposer multisampling={0}>
-          <Bloom intensity={1.25} luminanceThreshold={0.18} luminanceSmoothing={0.85} mipmapBlur />
-          <Vignette eskil={false} offset={0.22} darkness={0.72} />
+          <Bloom intensity={quality === 'low' ? 0.9 : 1.35} luminanceThreshold={0.16} luminanceSmoothing={0.85} mipmapBlur />
+          {quality === 'cinematic'
+            ? <ChromaticAberration offset={[0.00045, 0.00045]} />
+            : <></>}
+          <Vignette eskil={false} offset={0.20} darkness={0.78} />
         </EffectComposer>
       </Canvas>
     </div>
