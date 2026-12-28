@@ -223,8 +223,7 @@ export const EffectsPool = memo(function EffectsPool({ entities, frozen }) {
 
 // ---------------------------------------------------------------------------
 // Cinematic layers (ten-layer pass): PMREM environment (ambient GI approx +
-// metal reflections), instanced distant asteroid field (geometry depth in
-// ONE draw call), near dust motes for parallax volume, and a warm god-glow
+// metal reflections), sparse near dust motes for parallax volume, and a warm god-glow
 // sprite at the black hole. All pooled/preallocated, quality-gated.
 // ---------------------------------------------------------------------------
 
@@ -248,55 +247,11 @@ export const CinematicEnv = memo(function CinematicEnv({ quality }) {
   return null;
 });
 
-const FIELD_COUNT = { cinematic: 220, balanced: 130, low: 0 };
-export const DistantField = memo(function DistantField({ fxRef, frozen, quality }) {
-  const count = FIELD_COUNT[quality] ?? 130;
-  const ref = useRef();
-  const data = useMemo(() => {
-    const items = [];
-    let s = 13579;
-    const rand = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
-    for (let i = 0; i < 220; i++) {
-      const side = rand() < 0.5 ? -1 : 1;
-      items.push({
-        x: side * (7 + rand() * 26), y: (rand() - 0.5) * 22,
-        z: 4 - rand() * 70, scale: 0.35 + rand() * 1.9,
-        rx: rand() * 6.28, ry: rand() * 6.28, spin: (rand() - 0.5) * 0.35,
-      });
-    }
-    return items;
-  }, []);
-  const dummy = useMemo(() => new THREE.Object3D(), []);
-  useFrame((_, dt) => {
-    if (!ref.current || frozen || count === 0) return;
-    const step = Math.min(dt, 0.05) * fxRef.current.speed;
-    for (let i = 0; i < count; i++) {
-      const it = data[i];
-      it.z += step * 3.2;
-      it.ry += step * it.spin;
-      if (it.z > 6) it.z -= 72;
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(it.rx, it.ry, 0);
-      dummy.scale.setScalar(it.scale);
-      dummy.updateMatrix();
-      ref.current.setMatrixAt(i, dummy.matrix);
-    }
-    ref.current.instanceMatrix.needsUpdate = true;
-  });
-  if (count === 0) return null;
-  return (
-    <instancedMesh ref={ref} args={[undefined, undefined, count]} frustumCulled={false}>
-      <icosahedronGeometry args={[1, 1]} />
-      <meshStandardMaterial color="#5d4a3c" roughness={0.97} metalness={0.03} flatShading />
-    </instancedMesh>
-  );
-});
-
 export const DustMotes = memo(function DustMotes({ fxRef, frozen, quality }) {
-  const count = quality === 'cinematic' ? 420 : quality === 'balanced' ? 220 : 0;
+  const count = quality === 'cinematic' ? 140 : quality === 'balanced' ? 80 : 0;
   const geo = useMemo(() => {
-    const pos = new Float32Array(420 * 3);
-    for (let i = 0; i < 420; i++) {
+    const pos = new Float32Array(140 * 3);
+    for (let i = 0; i < 140; i++) {
       pos[i * 3] = (Math.random() - 0.5) * 17;
       pos[i * 3 + 1] = (Math.random() - 0.5) * 10;
       pos[i * 3 + 2] = 5 - Math.random() * 34;
@@ -320,7 +275,7 @@ export const DustMotes = memo(function DustMotes({ fxRef, frozen, quality }) {
   return (
     <points geometry={geo} frustumCulled={false}>
       <pointsMaterial size={0.035} map={glowTexture()} color="#cfe4ff" transparent
-        opacity={0.5} depthWrite={false} blending={THREE.AdditiveBlending} sizeAttenuation fog={false} />
+        opacity={0.32} depthWrite={false} blending={THREE.AdditiveBlending} sizeAttenuation fog={false} />
     </points>
   );
 });

@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { sfx } from './game/audio.js';
 import { rayFromNdc, chooseAimPoint } from './game/aim.js';
 import { advanceFixed, stepHeat, addShotHeat, stepDash, triggerDash, dashCharge, stepShip, sweptDistance, isGraze, GRAZE_POINTS, effectiveDifficulty, spawnInterval, speedMultiplier, pickEnemyType, DASH_SPEED } from './game/sim.js';
-import { StarLayers, Nebula, CameraRig, EffectsPool, CinematicEnv, DistantField, DustMotes, LightGlow } from './scene/Environment.jsx';
+import { StarLayers, Nebula, CameraRig, EffectsPool, CinematicEnv, DustMotes, LightGlow } from './scene/Environment.jsx';
 import { getRockMaps, getHullMaps } from './scene/cinematic.js';
 import { glowTexture } from './game/glowTexture.js';
 
@@ -973,7 +973,6 @@ export default function GameScene({ controlRef, playing, level, levelProgress, o
         <CinematicEnv quality={quality} />
         <Nebula fxRef={fxRef} frozen={frozen} />
         <LightGlow quality={quality} />
-        <DistantField fxRef={fxRef} frozen={frozen} quality={quality} />
         <StarLayers fxRef={fxRef} frozen={frozen} />
         <DustMotes fxRef={fxRef} frozen={frozen} quality={quality} />
         <BlackHole />
